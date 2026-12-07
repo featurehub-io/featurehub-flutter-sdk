@@ -1,20 +1,29 @@
 // Regenerates typescript_golden.json from the TypeScript SDK
-// (featurehub-javascript-sdk/packages/core):
+// (featurehub-javascript-sdk/packages/core) AT COMMIT 5c4cee5 ("Version 2.0 of
+// SDK"), the release the fixture was first captured from. Later TypeScript SDKs
+// fix the bugs the fixture records in `typescript` fields, so they do not
+// reproduce it.
 //
-//   1. replace FEATUREHUB_JS_CORE below with the path to packages/core
-//   2. NODE_PATH=<packages/core>/node_modules esbuild generate.ts --bundle \
-//        --platform=node --format=esm --outfile=generate.mjs
-//   3. TZ=UTC node generate.mjs typescript_golden.json
+//   1. git archive 5c4cee5 packages/core | tar -x -C <dir>, and replace
+//      FEATUREHUB_JS_CORE below with <dir>/packages/core
+//   2. npm install semver@7 esbuild (anywhere: <deps>)
+//   3. NODE_PATH=<a packages/core checkout>/node_modules:<deps>/node_modules \
+//        esbuild generate.ts --bundle --platform=node --format=esm --outfile=generate.mjs
+//   4. TZ=UTC node generate.mjs typescript_golden.json
 //
 // Generates golden strategy-evaluation results from the TypeScript SDK, so the
-// Dart port can be checked against the real implementation.
+// SDKs can be checked against the real implementation.
 //
-// One deliberate difference: NUMBER attributes use strict numbers
-// (rollout-strategies.yaml js_conversions.strict_number), not JavaScript's
-// parseInt / parseFloat. Where TypeScript's result differs, the case records
-// the strict result as `result` and TypeScript's as `typescript`.
+// Deliberate differences, where rollout-strategies.yaml (2.0.0) says otherwise:
+// NUMBER attributes use strict numbers (js_conversions.strict_number) and their
+// INCLUDES / EXCLUDES / STARTS_WITH / ENDS_WITH / REGEX never match;
+// SEMANTIC_VERSION uses SemVer 2.0.0 precedence, "none" for NOT_EQUALS, and
+// node-semver ranges for INCLUDES / EXCLUDES (matchers.SEMANTIC_VERSION).
+// Where TypeScript's result differs, the case records the specification's
+// result as `result` and TypeScript's as `typescript`.
 import { writeFileSync } from "node:fs";
 import murmurhash from "murmurhash";
+import semver from "semver";
 import {
   ApplyFeature,
   MatcherRegistry,
@@ -50,16 +59,13 @@ function strictNumber(v: any): number | undefined {
   return typeof v === "string" && /^[+-]?[0-9]+(\.[0-9]+)?$/.test(v) ? Number(v) : undefined;
 }
 
-// matchers.NUMBER with strict numbers: a supplied value that is not a number
-// never matches; values that are not numbers are ignored
+// matchers.NUMBER with strict numbers, compared as doubles: a supplied value
+// that is not a number never matches; values that are not numbers are ignored;
+// the string conditionals never match
 function strictNumberMatch(conditional: string, values: any[], supplied: any): boolean {
   const n = strictNumber(supplied);
   if (n === undefined) return false;
-  const valid = values.filter((v) => v != null && strictNumber(v) !== undefined);
-  const nums = valid.map((v) => strictNumber(v)!);
-  const str = String(n);
-  const strs = valid.map((v) => String(v));
-  const regex = (p: string) => { try { return new RegExp(p).test(str); } catch (_) { return false; } };
+  const nums = values.filter((v) => v != null && strictNumber(v) !== undefined).map((v) => strictNumber(v)!);
   switch (conditional) {
     case C.Equals: return nums.some((v) => v === n);
     case C.NotEquals: return !nums.some((v) => v === n);
@@ -67,13 +73,53 @@ function strictNumberMatch(conditional: string, values: any[], supplied: any): b
     case C.GreaterEquals: return nums.some((v) => n >= v);
     case C.Less: return nums.some((v) => n < v);
     case C.LessEquals: return nums.some((v) => n <= v);
-    case C.Includes: return strs.some((v) => str.includes(v));
-    case C.Excludes: return !strs.some((v) => str.includes(v));
-    case C.Regex: return strs.some(regex);
-    case C.EndsWith: return strs.some((v) => str.endsWith(v));
-    case C.StartsWith: return strs.some((v) => str.startsWith(v));
+    case C.Includes: case C.Excludes: case C.Regex: case C.EndsWith: case C.StartsWith:
+      return false;
   }
   throw new Error(`unknown conditional ${conditional}`);
+}
+
+// matchers.SEMANTIC_VERSION: a version is SemVer 2.0.0, with an optional leading
+// "v" and a missing minor or patch read as 0; anything else is not a version
+const VERSION = /^v?(0|[1-9]\d*)(?:\.(0|[1-9]\d*)(?:\.(0|[1-9]\d*)(-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?(\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?)?)?$/;
+function version(v: any): semver.SemVer | undefined {
+  if (v == null) return undefined;
+  const m = VERSION.exec(String(v));
+  if (!m) return undefined;
+  return semver.parse(`${m[1]}.${m[2] ?? 0}.${m[3] ?? 0}${m[4] ?? ""}${m[5] ?? ""}`) ?? undefined;
+}
+// a range is node-semver 7's, with its default options
+function range(v: any): string | undefined {
+  if (v == null) return undefined;
+  const s = String(v);
+  return semver.validRange(s) === null ? undefined : s;
+}
+function semverMatch(conditional: string, values: any[], supplied: any): boolean {
+  const ver = version(supplied);
+  if (ver === undefined) return false;
+  const vers = values.map(version).filter((v) => v !== undefined) as semver.SemVer[];
+  const ranges = values.map(range).filter((v) => v !== undefined) as string[];
+  const cmp = (v: semver.SemVer) => semver.compare(ver, v);
+  switch (conditional) {
+    case C.Equals: return vers.some((v) => cmp(v) === 0);
+    case C.NotEquals: return !vers.some((v) => cmp(v) === 0);
+    case C.Greater: return vers.some((v) => cmp(v) > 0);
+    case C.GreaterEquals: return vers.some((v) => cmp(v) >= 0);
+    case C.Less: return vers.some((v) => cmp(v) < 0);
+    case C.LessEquals: return vers.some((v) => cmp(v) <= 0);
+    case C.Includes: return ranges.some((r) => semver.satisfies(ver, r));
+    case C.Excludes: return !ranges.some((r) => semver.satisfies(ver, r));
+    case C.Regex: case C.EndsWith: case C.StartsWith:
+      return false;
+  }
+  throw new Error(`unknown conditional ${conditional}`);
+}
+
+// the specification's result, where it is not TypeScript's own
+function specMatch(type: string, conditional: string, values: any[], supplied: any): boolean | undefined {
+  if (type === T.Number) return strictNumberMatch(conditional, values, supplied);
+  if (type === T.SemanticVersion) return semverMatch(conditional, values, supplied);
+  return undefined;
 }
 
 function matchers(type: string, valueSets: any[][], supplied: any[]) {
@@ -88,12 +134,10 @@ function matchers(type: string, valueSets: any[][], supplied: any[]) {
         } catch (_) {
           result = "throw";
         }
-        if (type === T.Number) {
-          const strict = strictNumberMatch(conditional, values, s);
-          if (strict !== result) {
-            out.matchers.push({ type, conditional, values, supplied: s, result: strict, typescript: result });
-            continue;
-          }
+        const spec = specMatch(type, conditional, values, s);
+        if (spec !== undefined && spec !== result) {
+          out.matchers.push({ type, conditional, values, supplied: s, result: spec, typescript: result });
+          continue;
         }
         out.matchers.push({ type, conditional, values, supplied: s, result });
       }
@@ -276,6 +320,46 @@ apply("empty strategy first", [
   { id: "empty", value: "never", attributes: [] },
   { id: "all", percentage: 1000000, value: "everyone", attributes: [] },
 ], "fv-empty", [{ userkey: "ling" }, { userkey: "orm" }, {}]);
+
+// ===========================================================================
+// rollout-strategies.yaml 2.0.0 cases (appended)
+// ===========================================================================
+
+// ---- matchers: STRING NOT_EQUALS with several values is "none" (and EXCLUDES)
+matchers(T.String, [["kwong", "orm"], ["ling", "kornaphat"]],
+  ["kwong", "orm", "ling", "kornaphat", "lingorm", "Kwong", "chago"]);
+
+// ---- matchers: REGEX is a search, not a whole-string match
+matchers(T.String, [["1"], ["^1$"], ["ling"], ["^ling"], ["orm$"]],
+  ["1", "10", "21", "ling", "lingling", "kwong ling", "orm", "ormkorn", "lingorm"]);
+
+// ---- matchers: decimals are compared as doubles
+matchers(T.Number, [[0.1], ["0.1"], [2.5], ["2.50"], [0.3]],
+  [0.1, "0.1", "0.10", "0.10000000000000001", 2.5, "2.5", "2.50", 0.3, 0.30000000000000004, "0.3"]);
+
+// ---- matchers: semantic versions, pre-releases and ranges
+matchers(T.SemanticVersion,
+  [["1.2.3"], ["1.2.3-beta.2"], ["^1.2.0"], ["~1.2"], [">=1.0.0 <2.0.0"], ["1.x || >=3.0.0"],
+   ["1.2.3 - 2.3.4"], ["1.2"], ["1.2.3", "2.0.0"], [">=1.2.3-beta.2"], ["not a range"]],
+  ["1.2.3", "1.3.0", "1.2.0", "1.2.3-beta.1", "1.2.3-beta.10", "1.2.3+build.5", "2.0.0",
+   "2.0.0-rc.1", "3.1.0", "0.9.9", "1.2", "v1.2.3", "1.2.3.4", "1.2.03"]);
+
+// The apply scenarios are TypeScript's own results: check that 2.0.0 gives the
+// same answer for every NUMBER and SEMANTIC_VERSION attribute they use.
+for (const a of out.apply) {
+  for (const st of a.strategies) {
+    for (const at of st.attributes ?? []) {
+      const supplied = a.context[at.fieldName];
+      if (supplied == null) continue;
+      for (const s of Array.isArray(supplied) ? supplied : [supplied]) {
+        const spec = specMatch(at.type, at.conditional, at.values ?? [], s);
+        if (spec !== undefined && spec !== reg.findMatcher(at).match(s, at)) {
+          throw new Error(`apply scenario ${a.name}: 2.0.0 differs from TypeScript for ${at.type} ${at.conditional} ${s}`);
+        }
+      }
+    }
+  }
+}
 
 writeFileSync(process.argv[2], JSON.stringify(out));
 console.log(`murmur ${out.murmur.length}, percentage ${out.percentage.length}, matchers ${out.matchers.length}, apply ${out.apply.length}`);
