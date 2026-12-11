@@ -23,12 +23,7 @@ bool _matches(_T type, _C conditional, List<dynamic> values, Object? supplied) {
     ],
   );
   return const ApplyFeature()
-      .apply(
-        [strategy],
-        'key',
-        'fv',
-        MapStrategyContext({'f': ?supplied}),
-      )
+      .apply([strategy], 'key', 'fv', MapStrategyContext({'f': ?supplied}))
       .matched;
 }
 
