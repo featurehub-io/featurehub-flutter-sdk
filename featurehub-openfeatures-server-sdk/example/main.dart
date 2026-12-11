@@ -205,13 +205,10 @@ Response features(
 }) {
   const caching = {'cache-control': 'no-cache'};
   final context = queryContext(request);
-  // the time is read once, for the ETag and the snapshot alike
-  final now = DateTime.now();
   try {
     final etag = snapshots.etagFor(
       context: context,
       includeStrategies: includeStrategies,
-      now: now,
     );
     if (ifNoneMatch(request, etag)) {
       return Response.notModified(headers: {'etag': etag, ...caching});
@@ -219,7 +216,6 @@ Response features(
     final served = snapshots.featureSnapshot(
       context: context,
       includeStrategies: includeStrategies,
-      now: now,
     );
     return Response.ok(
       jsonEncode(served.snapshot),

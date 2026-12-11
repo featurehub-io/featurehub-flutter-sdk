@@ -21,19 +21,17 @@ class InvalidContextException implements Exception {
   String toString() => 'InvalidContextException: $message';
 }
 
-/// The strategy-only attribute name: FeatureHub sets it in a strategy, and
-/// the application can never supply it, so a context key with this name (in
-/// any case) is dropped.
-const fhubWhenActiveKey = 'fhubWhenActive';
+/// A name the Edge API definition's `StrategyAttributeWellKnownNames` lists
+/// that has no special meaning: a context key of that name is an ordinary
+/// one, passed through with its case.
+const _notWellKnown = 'fhubwhenactive';
 
 /// Attribute keys FeatureHub treats specially (recognised case-insensitively,
 /// written lowercase): the `StrategyAttributeWellKnownNames` of the FeatureHub
-/// Edge API definition (device, country, platform, userkey, session, version),
-/// but for [fhubWhenActiveKey], which is not a context key.
+/// Edge API definition (device, country, platform, userkey, session, version).
 final _featureHubKeys = {
   for (final name in StrategyAttributeWellKnownNamesExtension.fromMap.keys)
-    if (name.toLowerCase() != fhubWhenActiveKey.toLowerCase())
-      name.toLowerCase(),
+    if (name.toLowerCase() != _notWellKnown) name.toLowerCase(),
 };
 
 /// A date-time as it is sent: UTC ISO-8601 to the second,
@@ -96,8 +94,6 @@ bool _isPrimitive(Object? v) =>
 /// - FeatureHub's well-known keys, the `StrategyAttributeWellKnownNames` of
 ///   the Edge API definition (`device`, `country`, `platform`, `session`,
 ///   `version`), are recognised case-insensitively and written lowercase.
-/// - `fhubWhenActive` (in any case) is dropped: it is a strategy-only name,
-///   and its time comes from the clock, never the context.
 /// - A date-time is sent as UTC ISO-8601 to the second ([wireDateTime]).
 /// - Everything else passes through as a custom attribute; null values are
 ///   skipped.
@@ -114,7 +110,6 @@ MappedContext mapEvaluationContext(Map<String, Object?>? context) {
       if (value == null) continue;
 
       final lower = key.toLowerCase();
-      if (lower == fhubWhenActiveKey.toLowerCase()) continue;
       if (lower == 'targetingkey' || lower == 'userkey') {
         userkey = value is DateTime ? wireDateTime(value) : jsToString(value);
       } else if (_isPrimitive(value) ||

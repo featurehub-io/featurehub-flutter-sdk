@@ -6,7 +6,8 @@
 //
 //   1. git archive 5c4cee5 packages/core | tar -x -C <dir>, and replace
 //      FEATUREHUB_JS_CORE below with <dir>/packages/core
-//   2. npm install semver@7 esbuild (anywhere: <deps>)
+//   2. npm install semver@7 semver-compare@1 esbuild (anywhere: <deps>; later
+//      packages/core checkouts no longer carry semver-compare)
 //   3. NODE_PATH=<a packages/core checkout>/node_modules:<deps>/node_modules \
 //        esbuild generate.ts --bundle --platform=node --format=esm --outfile=generate.mjs
 //   4. TZ=UTC node generate.mjs typescript_golden.json
@@ -18,12 +19,18 @@
 // NUMBER attributes use strict numbers (js_conversions.strict_number) and their
 // INCLUDES / EXCLUDES / STARTS_WITH / ENDS_WITH / REGEX never match;
 // SEMANTIC_VERSION uses SemVer 2.0.0 precedence, "none" for NOT_EQUALS, and
-// node-semver ranges for INCLUDES / EXCLUDES (matchers.SEMANTIC_VERSION).
-// Where TypeScript's result differs, the case records the specification's
-// result as `result` and TypeScript's as `typescript`.
+// node-semver ranges for INCLUDES / EXCLUDES (matchers.SEMANTIC_VERSION);
+// BOOLEAN accepts only a boolean or "true" / "false" in any case
+// (matchers.BOOLEAN); and a supplied list drops the elements that do not
+// convert, and needs EVERY element for NOT_EQUALS / EXCLUDES
+// (algorithm.attributes_match). Where TypeScript's result differs, a matcher
+// case records the specification's result as `result` and TypeScript's as
+// `typescript`, and a strategy scenario records the specification's
+// matched / value / strategyId and TypeScript's as `typescript`.
 import { writeFileSync } from "node:fs";
 import murmurhash from "murmurhash";
 import semver from "semver";
+import { Netmask } from "netmask";
 import {
   ApplyFeature,
   MatcherRegistry,
@@ -115,11 +122,56 @@ function semverMatch(conditional: string, values: any[], supplied: any): boolean
   throw new Error(`unknown conditional ${conditional}`);
 }
 
+// matchers.BOOLEAN: a boolean, or "true" / "false" in any case; anything else
+// is not a boolean (a supplied one never matches, values are ignored)
+function strictBool(v: any): boolean | undefined {
+  if (typeof v === "boolean") return v;
+  if (typeof v !== "string") return undefined;
+  const l = v.toLowerCase();
+  return l === "true" ? true : l === "false" ? false : undefined;
+}
+function boolMatch(conditional: string, values: any[], supplied: any): boolean {
+  const b = strictBool(supplied);
+  const first = values.map(strictBool).find((v) => v !== undefined);
+  if (b === undefined || first === undefined) return false;
+  if (conditional === C.Equals) return b === first;
+  if (conditional === C.NotEquals) return b !== first;
+  return false;
+}
+
 // the specification's result, where it is not TypeScript's own
 function specMatch(type: string, conditional: string, values: any[], supplied: any): boolean | undefined {
   if (type === T.Number) return strictNumberMatch(conditional, values, supplied);
   if (type === T.SemanticVersion) return semverMatch(conditional, values, supplied);
+  if (type === T.Boolean) return boolMatch(conditional, values, supplied);
   return undefined;
+}
+
+// matchers.iso_date_time: ISO-8601 in this form only, and a real date and time
+const ISO = /^(\d{4})-(\d{2})-(\d{2})(?:T(\d{2}):(\d{2})(?::(\d{2})(?:\.\d+)?)?(Z|[+-]\d{2}:?\d{2})?)?$/i;
+function isDateTime(v: any): boolean {
+  if (typeof v !== "string") return false;
+  const m = ISO.exec(v.trim());
+  if (!m) return false;
+  const [y, mo, d, h, mi, s] = [1, 2, 3, 4, 5, 6].map((i) => Number(m[i] ?? 0));
+  const t = new Date(Date.UTC(y, mo - 1, d, h, mi, s));
+  return t.getUTCFullYear() === y && t.getUTCMonth() === mo - 1 && t.getUTCDate() === d &&
+    t.getUTCHours() === h && t.getUTCMinutes() === mi && t.getUTCSeconds() === s;
+}
+
+// algorithm.attributes_match: does a supplied element convert to the type?
+// One that does not is dropped.
+function converts(type: string, v: any): boolean {
+  switch (type) {
+    case T.String: return true;
+    case T.Number: return strictNumber(v) !== undefined;
+    case T.SemanticVersion: return version(v) !== undefined;
+    case T.Boolean: return strictBool(v) !== undefined;
+    case T.Date: case T.Datetime: return isDateTime(v);
+    case T.IpAddress:
+      try { new Netmask(String(v)); return true; } catch (_) { return false; }
+  }
+  return false;
 }
 
 function matchers(type: string, valueSets: any[][], supplied: any[]) {
@@ -167,6 +219,33 @@ matchers(T.IpAddress,
 
 // ---- apply
 const af = new ApplyFeature();
+
+// algorithm.attributes_match of the specification: TypeScript's percentage
+// handling, with the attributes matched by 2.0.0's rules. matchAttribute is
+// private in TypeScript, which only the type checker enforces.
+class SpecApplyFeature extends ApplyFeature {
+  matchAttribute(context: any, rsi: any): boolean {
+    for (const attr of rsi.attributes || []) {
+      let supplied = context.getAttr(attr.fieldName);
+      if (supplied === undefined ||
+        (Array.isArray(supplied) && supplied.length === 0 && attr.fieldName.toLowerCase() === "now")) {
+        if (attr.type === T.Date) supplied = [new Date().toISOString().substring(0, 10)];
+        else if (attr.type === T.Datetime) supplied = [new Date().toISOString()];
+      }
+      if (supplied === undefined) return false;
+      const elements = (Array.isArray(supplied) ? supplied : [supplied])
+        .filter((e: any) => e != null && converts(attr.type, e));
+      if (elements.length === 0) return false;
+      const values = attr.values ?? [];
+      const one = (e: any) => specMatch(attr.type, attr.conditional, values, e) ??
+        reg.findMatcher(attr).match(e, attr);
+      const negative = attr.conditional === C.NotEquals || attr.conditional === C.Excludes;
+      if (!(negative ? elements.every(one) : elements.some(one))) return false;
+    }
+    return true;
+  }
+}
+const specAf = new SpecApplyFeature();
 function ctx(attrs: Record<string, any>) {
   return {
     getAttr: (k: string, d?: any) => (k in attrs ? attrs[k] : d),
@@ -176,11 +255,23 @@ function ctx(attrs: Record<string, any>) {
 }
 function apply(name: string, strategies: any[], featureValueId: string, contexts: any[]) {
   for (const c of contexts) {
-    const r = af.apply(strategies, "key", featureValueId, ctx(c));
-    out.apply.push({
+    const r = specAf.apply(strategies, "key", featureValueId, ctx(c));
+    let t: any;
+    try {
+      t = af.apply(strategies, "key", featureValueId, ctx(c));
+    } catch (_) {
+      t = "throw"; // an IPv6 or invalid address
+    }
+    const result: any = {
       name, strategies, featureValueId, context: c,
       matched: r.matched, value: r.value ?? null, strategyId: r.strategyId ?? null,
-    });
+    };
+    if (t === "throw") {
+      result.typescript = "throw";
+    } else if (r.matched !== t.matched || r.strategyId !== t.strategyId) {
+      result.typescript = { matched: t.matched, value: t.value ?? null, strategyId: t.strategyId ?? null };
+    }
+    out.apply.push(result);
   }
 }
 
@@ -344,21 +435,50 @@ matchers(T.SemanticVersion,
   ["1.2.3", "1.3.0", "1.2.0", "1.2.3-beta.1", "1.2.3-beta.10", "1.2.3+build.5", "2.0.0",
    "2.0.0-rc.1", "3.1.0", "0.9.9", "1.2", "v1.2.3", "1.2.3.4", "1.2.03"]);
 
-// The apply scenarios are TypeScript's own results: check that 2.0.0 gives the
-// same answer for every NUMBER and SEMANTIC_VERSION attribute they use.
-for (const a of out.apply) {
-  for (const st of a.strategies) {
-    for (const at of st.attributes ?? []) {
-      const supplied = a.context[at.fieldName];
-      if (supplied == null) continue;
-      for (const s of Array.isArray(supplied) ? supplied : [supplied]) {
-        const spec = specMatch(at.type, at.conditional, at.values ?? [], s);
-        if (spec !== undefined && spec !== reg.findMatcher(at).match(s, at)) {
-          throw new Error(`apply scenario ${a.name}: 2.0.0 differs from TypeScript for ${at.type} ${at.conditional} ${s}`);
-        }
-      }
-    }
-  }
+// ---- matchers: booleans are a boolean or "true" / "false" in any case
+matchers(T.Boolean, [[true], [false], ["TRUE"], ["False"], ["yes"], ["yes", true]],
+  ["TRUE", "False", "yes", "1", 1, 0, " true", "kwong", true, false]);
+
+// ---- apply: lists drop the elements that do not convert; NOT_EQUALS and
+// EXCLUDES need every element, the other conditionals any one
+function listApply(name: string, attr: any, contexts: any[][]) {
+  apply(name, [{ id: "list", value: "matched", attributes: [{ ...attr, fieldName: "f" }] }],
+    "fv-lists-2", contexts.map((f) => ({ f })));
+}
+listApply("lists STRING NOT_EQUALS", { conditional: C.NotEquals, type: T.String, values: ["kwong pastry"] },
+  [["omu&co", "kwong pastry"], ["omu&co", "chago"], ["kwong pastry"], []]);
+listApply("lists STRING EXCLUDES", { conditional: C.Excludes, type: T.String, values: ["kwong"] },
+  [["kwong pastry", "omu&co"], ["omu&co", "chago"], ["fwend"]]);
+listApply("lists STRING EQUALS", { conditional: C.Equals, type: T.String, values: ["kwong pastry"] },
+  [["omu&co", "kwong pastry"], ["omu&co", "chago"]]);
+listApply("lists NUMBER NOT_EQUALS", { conditional: C.NotEquals, type: T.Number, values: [5] },
+  [["abc", "5"], ["abc", "6"], ["abc"], ["5", "6"], ["6", "7"]]);
+listApply("lists NUMBER EQUALS", { conditional: C.Equals, type: T.Number, values: [5] },
+  [["abc", "5"], ["abc"]]);
+listApply("lists NUMBER EXCLUDES", { conditional: C.Excludes, type: T.Number, values: [5] },
+  [["6", "7"], ["5"]]);
+listApply("lists SEMANTIC_VERSION EXCLUDES", { conditional: C.Excludes, type: T.SemanticVersion, values: ["^1.0.0"] },
+  [["2.0.0", "1.5.0"], ["2.0.0", "x.y"], ["x.y"], ["2.0.0", "3.1.0"]]);
+listApply("lists BOOLEAN NOT_EQUALS", { conditional: C.NotEquals, type: T.Boolean, values: [true] },
+  [["false", "true"], ["false", "yes"], ["yes"], ["TRUE"]]);
+listApply("lists BOOLEAN EQUALS", { conditional: C.Equals, type: T.Boolean, values: [true] },
+  [["TRUE"], ["yes", "true"], ["yes"]]);
+listApply("lists BOOLEAN NOT_EQUALS no values", { conditional: C.NotEquals, type: T.Boolean, values: [] },
+  [["false"]]);
+listApply("lists DATE EQUALS", { conditional: C.Equals, type: T.Date, values: ["2020-06-15"] },
+  [["bogus"], ["bogus", "2020-06-15"]]);
+listApply("lists DATE NOT_EQUALS", { conditional: C.NotEquals, type: T.Date, values: ["2020-06-15"] },
+  [["bogus", "2020-06-16"], ["bogus"], ["2020-06-15", "2020-06-16"]]);
+listApply("lists IP_ADDRESS NOT_EQUALS", { conditional: C.NotEquals, type: T.IpAddress, values: ["10.0.0.0/8"] },
+  [["192.168.1.1", "10.1.2.3"], ["::1", "192.168.1.1"], ["::1"]]);
+listApply("lists IP_ADDRESS EXCLUDES", { conditional: C.Excludes, type: T.IpAddress, values: ["10.0.0.0/8"] },
+  [["192.168.1.1", "172.16.0.1"], ["10.0.0.1", "bogus"]]);
+
+// Cases are only ever appended: the scenarios before 2.0.0's list rules are
+// TypeScript's own results and none of them may change
+const LIST_SCENARIOS_FROM = out.apply.findIndex((a: any) => a.name.startsWith("lists "));
+for (const a of out.apply.slice(0, LIST_SCENARIOS_FROM)) {
+  if (a.typescript) throw new Error(`apply scenario ${a.name}: 2.0.0 differs from TypeScript`);
 }
 
 writeFileSync(process.argv[2], JSON.stringify(out));

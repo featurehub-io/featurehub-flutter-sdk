@@ -52,13 +52,12 @@ final provider = FeatureHubProvider(stores: [snapshots]);
 
 // in the request handler, with the request's context (for example from its
 // query parameters)
-final now = DateTime.now();
-final etag = snapshots.etagFor(context: context, now: now);
+final etag = snapshots.etagFor(context: context);
 // a simple check: the example's ifNoneMatch also handles lists and weak tags
 if (request.headers['if-none-match'] == etag) {
   return Response.notModified(headers: {'etag': etag});
 }
-final served = snapshots.featureSnapshot(context: context, now: now);
+final served = snapshots.featureSnapshot(context: context);
 return Response.ok(
   jsonEncode(served.snapshot),
   headers: {'content-type': 'application/json', 'etag': served.etag},
@@ -78,11 +77,11 @@ return Response.ok(
   clients that evaluate locally: they send no context, and get every
   feature's default value.
 - **Send the ETag the store gives** (`served.etag`, or `etagFor` to check
-  `If-None-Match` without evaluating anything). It identifies the features,
-  the context and, when a strategy depends on the time, how many of its
-  moments have passed, so a client is told the features changed when a
-  value changes with the clock alone. Read the time once per request and
-  pass it to both, as above.
+  `If-None-Match` without evaluating anything). It identifies the features
+  and the context, and changes only when one of them does. A DATE or
+  DATETIME strategy attribute the context does not supply is compared with
+  the current time, so a client holding the ETag keeps its value as time
+  passes until the features next change.
 - Before the store has features, both throw `FeatureSnapshotNotReady`
   (answer 503); an invalid context throws `InvalidContextException`
   (answer 400).

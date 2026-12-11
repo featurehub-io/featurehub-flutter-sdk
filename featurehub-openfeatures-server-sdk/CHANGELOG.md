@@ -48,10 +48,8 @@
   your code chooses with `includeStrategies` (by default evaluated as for an
   empty context; with `includeStrategies: true` as delivered, strategies
   included, for clients that evaluate locally). Each snapshot's sha covers its
-  features, its form and its context; its ETag adds a count of the moments a
-  value can change with the clock (`"<sha>_t<count>"`), so a client never
-  keeps a value after its time. It refuses to attach to a server-evaluated
-  key. The example serves `GET /features` from one.
+  features, its form and its context, and its ETag is that sha in quotes. It
+  refuses to attach to a server-evaluated key. The example serves `GET /features` from one.
 - `featuresSha`, the SHA of features' ids and versions that every FeatureHub
   SDK computes (the Redis store's), and `snapshotSha`.
 - A `featuresUrl` option, instead of a host and API key: the provider polls

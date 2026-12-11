@@ -96,11 +96,23 @@ void main() {
     );
   });
 
-  test('valid numbers still compare numerically and as text', () {
+  test('valid numbers compare numerically, as doubles', () {
     expect(_match(_C.EQUALS, [1, 2], '1.0'), true);
     expect(_match(_C.GREATER, [10], '12'), true);
     expect(_match(_C.LESS_EQUALS, ['2.5'], '+2.5'), true);
-    expect(_match(_C.STARTS_WITH, [1, 2], '100.0'), true);
     expect(_match(_C.NOT_EQUALS, [1, 2], '-5'), true);
+    expect(_match(_C.EQUALS, ['2.50'], 2.5), true);
+    expect(_match(_C.EQUALS, [0.1], '0.10000000000000001'), true);
+    expect(_match(_C.NOT_EQUALS, [0.1], '0.1'), false);
+    expect(_match(_C.EQUALS, [0.3], 0.1 + 0.2), false);
+  });
+
+  // rollout-strategies.yaml 2.0.0: string conditionals never match a NUMBER
+  test('string conditionals never match, EXCLUDES included', () {
+    expect(_match(_C.STARTS_WITH, [1, 2], '100.0'), false);
+    expect(_match(_C.ENDS_WITH, [0], 100), false);
+    expect(_match(_C.INCLUDES, [1], 10), false);
+    expect(_match(_C.EXCLUDES, [1, 2], 0), false);
+    expect(_match(_C.REGEX, ['^1'], 10), false);
   });
 }

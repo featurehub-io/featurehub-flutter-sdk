@@ -212,10 +212,29 @@ value interceptors.
 [`rollout-strategies.yaml`](https://github.com/featurehub-io/featurehub-sdk-docs/blob/1.0-initial-log/specs/rollout-strategies.yaml) specifies
 rollout strategy evaluation (percentage rollouts and every matcher), with the
 golden fixture generated from the TypeScript SDK as its conformance suite.
-NUMBER attributes are the one deliberate difference: a number in the context or
-a strategy must be exactly an integer or a decimal (`12`, `-5`, `2.5`), so
-`"12abc"`, `"1e3"` and `"0x10"` are not numbers and never match, where the
-TypeScript SDK reads them as 12, 1000 and 0.
+NUMBER, SEMANTIC_VERSION and BOOLEAN attributes, and lists in the context,
+are the deliberate differences:
+
+- A number in the context or a strategy must be exactly an integer or a
+  decimal (`12`, `-5`, `2.5`), so `"12abc"`, `"1e3"` and `"0x10"` are not
+  numbers and never match, where the TypeScript SDK reads them as 12, 1000
+  and 0. Numbers compare as doubles (`2.50` equals `2.5`), and the string
+  conditionals (INCLUDES, EXCLUDES, STARTS_WITH, ENDS_WITH, REGEX) never match
+  a number.
+- A semantic version is SemVer 2.0.0, with an optional leading `v` and a
+  missing minor or patch read as 0 (`2.0` is `2.0.0`); pre-releases are
+  ordered by SemVer precedence (`1.2.3-beta` is before `1.2.3`). NOT_EQUALS
+  means none of the values is equal, and INCLUDES / EXCLUDES treat the values
+  as npm (node-semver) ranges: `^1.2.0`, `~1.2`, `>=1.0.0 <2.0.0`,
+  `1.x || >=3.0.0`, `1.2.3 - 2.3.4`. A context value that is not a version
+  never matches.
+- A boolean is `true` or `false`, or the strings `"true"` / `"false"` in any
+  case; anything else (`"yes"`, `"1"`) is not a boolean and never matches,
+  where the TypeScript SDK reads it as false.
+- When the context gives a list (`roles: ['admin', 'viewer']`), elements that
+  are not of the attribute's type are ignored. NOT_EQUALS and EXCLUDES match
+  only if no element is excluded, so `roles EXCLUDES admin` does not match
+  `['admin', 'viewer']`; the other conditionals need any one element.
 
 A transport is what fetches the features: the built-in ones stream or poll
 FeatureHub, or poll your own server. To use something else, such as

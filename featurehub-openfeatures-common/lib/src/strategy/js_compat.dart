@@ -47,19 +47,3 @@ num? strictNumber(Object? value) {
 }
 
 final _strictNumber = RegExp(r'^[+-]?[0-9]+(\.[0-9]+)?$');
-
-/// The `semver-compare` npm package (1.0.0): compares the first three
-/// dot-separated parts numerically. Returns 1, -1 or 0.
-int semverCompare(String a, String b) {
-  final pa = a.split('.');
-  final pb = b.split('.');
-  for (var i = 0; i < 3; i++) {
-    final na = i < pa.length ? jsNumber(pa[i]) : double.nan;
-    final nb = i < pb.length ? jsNumber(pb[i]) : double.nan;
-    if (na > nb) return 1;
-    if (nb > na) return -1;
-    if (!na.isNaN && nb.isNaN) return 1;
-    if (na.isNaN && !nb.isNaN) return -1;
-  }
-  return 0;
-}

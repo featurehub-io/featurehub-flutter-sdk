@@ -565,13 +565,10 @@ class ClientFeatureRepository {
   /// matches takes precedence (unless the feature is locked and the
   /// interceptor may not override locks).
   ///
-  /// [now] is the time a strategy is evaluated at (by default the
-  /// [applyFeature]'s clock), and [interceptors] false leaves the value
-  /// interceptors out: a server SDK's snapshot store evaluates that way.
+  /// [interceptors] false leaves the value interceptors out: a server SDK's snapshot store evaluates that way.
   EvaluatedFeature evaluate(
     String key, {
     StrategyContext? context,
-    DateTime? now,
     bool interceptors = true,
   }) {
     final fs = _features[key]?._featureState;
@@ -607,13 +604,7 @@ class ClientFeatureRepository {
     }
 
     // client-evaluated: apply the strategies to the context ourselves
-    final applied = applyFeature.apply(
-      strategies,
-      key,
-      fs.id,
-      context,
-      now: now,
-    );
+    final applied = applyFeature.apply(strategies, key, fs.id, context);
     return EvaluatedFeature(
       key: key,
       featureState: fs,
