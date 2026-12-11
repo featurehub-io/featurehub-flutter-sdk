@@ -48,6 +48,10 @@ class _Edge {
   /// How long a streaming connection stays open before its bye.
   Duration holdFor = const Duration(seconds: 30);
 
+  /// Heartbeats sent while a streaming connection is held open: acks whose
+  /// data is a JSON string, with no id: field.
+  int heartbeats = 0;
+
   String get host => 'http://127.0.0.1:${_server.port}';
 
   Future<void> start() async {
@@ -92,6 +96,10 @@ class _Edge {
     // buffering proxy might: a quiet connection then opens only at its bye,
     // and is not short, as short connections are timed from the request
     await response.flush();
+    for (var i = 0; i < heartbeats; i++) {
+      response.add(utf8.encode('event: ack\ndata: "❤️"\n\n'));
+      await response.flush();
+    }
     await Future<void>.delayed(holdFor);
     try {
       response.write('event: bye\ndata: {}\n\n');
@@ -249,6 +257,32 @@ void main() {
       // a bye has no id: field, so the id stays 7
       expect(edge.requests.skip(1).map((r) => r.lastEventId).toSet(), {'7'});
       // healthy quiet connections never use up the attempts
+      expect(repo.connectionFailed, isFalse);
+      expect(repo.readyness, Readyness.Ready);
+      expect(repo.feature('pastry').value, 'kwong pastry');
+      listener.close();
+    });
+
+    // conformance (protocol 1.3.1): featurehub_edge.streaming.heartbeat
+    test('heartbeats (acks with a JSON string) are ignored, and leave the '
+        'last event id', () async {
+      shortConnectionThreshold = const Duration(milliseconds: 50);
+      edge.heartbeats = 3;
+      edge.holdFor = const Duration(milliseconds: 100);
+      final listener = EventSourceRepositoryListener(
+        edge.host,
+        'default/ling*one',
+        repo,
+        doInit: false,
+        reconnectPolicy: const ReconnectPolicy(
+          delay: Duration(milliseconds: 10),
+          maxAttempts: 1,
+        ),
+      );
+      await listener.init();
+      await _until(() => edge.requests.length >= 3);
+
+      expect(edge.requests.skip(1).map((r) => r.lastEventId).toSet(), {'7'});
       expect(repo.connectionFailed, isFalse);
       expect(repo.readyness, Readyness.Ready);
       expect(repo.feature('pastry').value, 'kwong pastry');

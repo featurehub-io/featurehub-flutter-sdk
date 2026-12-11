@@ -5,10 +5,14 @@ library;
 
 // Checks the Dart strategy evaluation against results produced by the
 // TypeScript SDK (see fixtures/generate.ts.txt), so that features evaluate
-// identically on every FeatureHub platform. NUMBER cases use strict numbers
-// (rollout-strategies.yaml js_conversions.strict_number): where TypeScript
-// differs, `result` is the strict result and `typescript` its own, which is
-// not checked.
+// identically on every FeatureHub platform. NUMBER, SEMANTIC_VERSION and
+// BOOLEAN cases, and the "lists ..." strategy scenarios, follow
+// rollout-strategies.yaml 2.0.0 (strict numbers, no string conditionals on
+// numbers, SemVer 2.0.0 and node-semver ranges, strict booleans; list
+// elements that do not convert are dropped, and NOT_EQUALS / EXCLUDES need
+// every element): where TypeScript differs, `result` (or matched / value /
+// strategyId) is the specification's result and `typescript` its own,
+// which is not checked.
 import 'dart:convert';
 import 'dart:io';
 

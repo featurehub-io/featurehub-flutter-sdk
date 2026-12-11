@@ -1,5 +1,5 @@
-// conformance: feature-snapshot-protocol.yaml 2.0.0 (encoding.snapshot_sha,
-// encoding.etag, encoding.clock_boundaries, server.snapshot_store,
+// conformance: feature-snapshot-protocol.yaml 2.1.0 (encoding.snapshot_sha,
+// encoding.etag, server.snapshot_store,
 // server.snapshot_api) and featurehub-protocol.yaml encoding.sha
 import 'dart:convert';
 
@@ -183,198 +183,87 @@ void main() {
     }
   });
 
-  // encoding.etag.test_vectors
+  // encoding.etag
   group('the ETag', () {
     const sha =
         '5da6ce2616ad4cb03d94d3308a7557f2805d2de9624a63985ab267e449641876';
 
     Future<String> etag(
       List<FeatureState> features,
-      Map<String, Object?> context,
-      String clock, {
+      Map<String, Object?> context, {
       bool includeStrategies = false,
     }) async {
       final (repository, store) = await _store(features);
-      final now = DateTime.parse(clock);
       final served = store.featureSnapshot(
         context: context,
         includeStrategies: includeStrategies,
-        now: now,
       );
       // the If-None-Match check gets the same ETag without evaluating
       expect(
-        store.etagFor(
-          context: context,
-          includeStrategies: includeStrategies,
-          now: now,
-        ),
+        store.etagFor(context: context, includeStrategies: includeStrategies),
         served.etag,
       );
+      expect(served.etag, '"${served.snapshot.sha}"');
       await store.close();
       repository.shutdown();
       return served.etag;
     }
 
-    group('fhubWhenActive', () {
-      final features = [
-        _f(
-          'f1',
-          2,
-          strategies: [
-            FeatureRolloutStrategy(
-              id: 's1',
-              value: 'tofu',
-              attributes: [
-                _attr(
-                  'fhubWhenActive',
-                  RolloutStrategyFieldType.DATETIME,
-                  RolloutStrategyAttributeConditional.GREATER_EQUALS,
-                  [_t],
-                ),
-              ],
-            ),
-          ],
-        ),
-        _f('f2', 1),
-      ];
-      const nz = {'country': 'nz'};
-
-      for (final (clock, count) in [
-        ('2026-12-01T08:59:59Z', 0),
-        ('2026-12-01T09:00:00Z', 1),
-        ('2026-12-01T09:00:00.999Z', 1),
-        ('2026-12-01T09:00:01Z', 2),
-        ('2027-01-01T00:00:00Z', 2),
-      ]) {
-        test('at $clock', () async {
-          expect(await etag(features, nz, clock), '"${sha}_t$count"');
-        });
-      }
-
-      test('a context fhubWhenActive changes neither sha nor count', () async {
-        expect(
-          await etag(features, {
-            ...nz,
-            'fhubWhenActive': '2020-01-01T00:00:00Z',
-          }, '2026-12-01T08:59:59Z'),
-          '"${sha}_t0"',
-        );
-      });
-
-      test('no context, evaluated: the count still applies', () async {
-        expect(
-          await etag(features, {}, '2026-12-01T09:00:00Z'),
-          '"2eb34db18f7d62cee6c8dd3aa234034598a667982b8d9831bee7bba2c4c33852_t1"',
-        );
-      });
-
-      test('served as delivered: another sha, and no count', () async {
-        expect(
-          await etag(
-            features,
-            {},
-            '2026-12-01T09:00:00Z',
-            includeStrategies: true,
+    // date attributes the context does not supply use the current time, but
+    // the ETag has no clock part
+    final features = [
+      _f(
+        'f1',
+        2,
+        strategies: [
+          FeatureRolloutStrategy(
+            id: 's1',
+            value: 'tofu',
+            attributes: [
+              _attr(
+                'launch',
+                RolloutStrategyFieldType.DATE,
+                RolloutStrategyAttributeConditional.GREATER,
+                ['2026-12-01'],
+              ),
+              _attr(
+                'expires',
+                RolloutStrategyFieldType.DATETIME,
+                RolloutStrategyAttributeConditional.LESS,
+                [_t],
+              ),
+            ],
           ),
-          '"e17b012d96433267fa3dc02316845226adbdb7d82bcb69f987617f178be3f482"',
-        );
-      });
+        ],
+      ),
+      _f('f2', 1),
+    ];
+
+    test('evaluated for a context: the sha in quotes', () async {
+      expect(await etag(features, {'country': 'nz'}), '"$sha"');
     });
 
-    group('other date attributes', () {
-      final features = [
-        _f(
-          'f1',
-          2,
-          strategies: [
-            FeatureRolloutStrategy(
-              id: 's1',
-              value: 'tofu',
-              attributes: [
-                _attr(
-                  'launch',
-                  RolloutStrategyFieldType.DATE,
-                  RolloutStrategyAttributeConditional.GREATER,
-                  ['2026-12-01'],
-                ),
-                _attr(
-                  'expires',
-                  RolloutStrategyFieldType.DATETIME,
-                  RolloutStrategyAttributeConditional.LESS,
-                  [_t],
-                ),
-              ],
-            ),
-          ],
-        ),
-        _f('f2', 1),
-      ];
-
-      test('the boundaries', () {
-        expect(
-          FeatureSnapshotStore.clockBoundaries(
-            features,
-          ).map((m) => DateTime.fromMicrosecondsSinceEpoch(m, isUtc: true)),
-          [
-            DateTime.utc(2026, 12, 1),
-            DateTime.utc(2026, 12, 1, 9),
-            DateTime.utc(2026, 12, 1, 9, 0, 1),
-            DateTime.utc(2026, 12, 2),
-          ],
-        );
-      });
-
-      for (final (clock, count) in [
-        ('2026-11-30T23:59:59Z', 0),
-        ('2026-12-01T09:00:00.999Z', 2),
-        ('2026-12-02T00:00:00Z', 4),
-      ]) {
-        test('at $clock', () async {
-          expect(
-            await etag(features, {'country': 'nz'}, clock),
-            '"${sha}_t$count"',
-          );
-        });
-      }
-    });
-
-    test('features without clock boundaries have no count', () async {
-      final features = [
-        _f(
-          'f1',
-          2,
-          strategies: [
-            FeatureRolloutStrategy(
-              id: 'nz',
-              value: 'tofu',
-              attributes: [
-                _attr(
-                  'country',
-                  RolloutStrategyFieldType.STRING,
-                  RolloutStrategyAttributeConditional.EQUALS,
-                  ['nz'],
-                ),
-              ],
-            ),
-            FeatureRolloutStrategy(
-              id: 'never',
-              value: 'uni',
-              attributes: [
-                _attr(
-                  'fhubWhenActive',
-                  RolloutStrategyFieldType.DATETIME,
-                  RolloutStrategyAttributeConditional.INCLUDES,
-                  [_t],
-                ),
-              ],
-            ),
-          ],
-        ),
-        _f('f2', 1),
-      ];
+    test('no context, evaluated', () async {
       expect(
-        await etag(features, {'country': 'nz'}, '2027-01-01T00:00:00Z'),
-        '"$sha"',
+        await etag(features, {}),
+        '"2eb34db18f7d62cee6c8dd3aa234034598a667982b8d9831bee7bba2c4c33852"',
+      );
+    });
+
+    test('served as delivered: another sha', () async {
+      expect(
+        await etag(features, {}, includeStrategies: true),
+        '"e17b012d96433267fa3dc02316845226adbdb7d82bcb69f987617f178be3f482"',
+      );
+    });
+
+    test('a context fhubWhenActive is an ordinary key', () async {
+      expect(
+        await etag(features, {
+          'country': 'nz',
+          'fhubWhenActive': '2020-01-01T00:00:00Z',
+        }),
+        isNot('"$sha"'),
       );
     });
   });
@@ -530,25 +419,6 @@ void main() {
       expect(store.featureSnapshot().snapshot.features.map((f) => f.key), [
         'colour',
       ]);
-      await store.close();
-      repository.shutdown();
-    });
-
-    test('reads the clock once, given or its own', () async {
-      var reads = 0;
-      final repository = ClientFeatureRepository()
-        ..notify(SSEResultState.features, [_flag()]);
-      final store = FeatureSnapshotStore(
-        clock: () {
-          reads++;
-          return DateTime.utc(2026, 12, 1);
-        },
-      );
-      await store.attach(FeatureStoreTarget(repository: repository));
-      store.featureSnapshot(context: {'country': 'nz'});
-      expect(reads, 1);
-      store.featureSnapshot(now: DateTime.utc(2026));
-      expect(reads, 1);
       await store.close();
       repository.shutdown();
     });

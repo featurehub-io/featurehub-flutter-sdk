@@ -31,9 +31,17 @@ OpenFeature providers for Dart.
   full set; changed features have their own events. A connection failure or a stale environment is broadcast after the
   readiness change it causes, and `FeatureHubConnection` exposes `connectionFailed`, `environmentStale` and their
   streams
-* `fhubWhenActive`: a strategy attribute with that name compares the clock with its UTC date-time, to the second, using
-  its conditional (EQUALS, NOT_EQUALS, GREATER, GREATER_EQUALS, LESS, LESS_EQUALS; any other never matches), whatever
-  its type; a context key of that name is dropped. `ApplyFeature` takes a `clock`, so tests can fix the time
+* Rollout strategies are evaluated by rollout-strategies 2.0.0, which `sdk_version=2` requires (protocol 1.4.0).
+  SEMANTIC_VERSION attributes are SemVer 2.0.0 (an optional `v`, a missing minor or patch is 0, pre-releases ordered by
+  precedence; a context value that is not a version never matches); NOT_EQUALS means none of the values is equal, and
+  INCLUDES / EXCLUDES match the values as node-semver ranges (`^1.2.0`, `~1.2`, `>=1.0.0 <2.0.0`, `1.x || >=3.0.0`,
+  `1.2.3 - 2.3.4`). NUMBER attributes compare as doubles (`2.50` equals `2.5`), and INCLUDES, EXCLUDES, STARTS_WITH,
+  ENDS_WITH and REGEX never match a number. BOOLEAN accepts only a boolean or `"true"` / `"false"` in any case. A list
+  in the context drops the elements that are not of the attribute's type, and NOT_EQUALS / EXCLUDES match only if
+  every element does (no value is excluded), where they matched if any one did
+* `fhubWhenActive` has no special meaning: a strategy attribute with that name is matched against the context like any
+  other, and a context key of that name passes through with its case, though the Edge API lists it among the well-known
+  names
 * Date-times are UTC to the second: a context date-time is sent as `YYYY-MM-DDTHH:MM:SSZ`; DATE and DATETIME accept
   only ISO-8601 (`2021-05-05 10:00:00Z` and numbers are not date-times), read one without an offset as UTC, never local
   time, and DATETIME compares its values to the second too
@@ -146,8 +154,8 @@ OpenFeature providers for Dart.
 * The repository builds no snapshots and computes no SHA of its features: serving snapshots belongs to the server
   SDK (its `FeatureSnapshotStore`), as does the features' SHA (`featuresSha`). `FeatureSnapshot` is what the
   snapshot client reads; its `sha` is the server's, null if it sent none, and never computed.
-  `ClientFeatureRepository.evaluate` takes `now` (the time strategies are evaluated at) and `interceptors: false`
-  (to leave the value interceptors out), as the snapshot store evaluates
+  `ClientFeatureRepository.evaluate` takes `interceptors: false` (to leave the value interceptors out), as the
+  snapshot store evaluates
 * A percentage rollout strategy matched locally resolves with the reason `SPLIT` (as the Go SDK does); other
   matches stay `TARGETING_MATCH`, including strategies the server applied
 * A feature with no value set resolves to the code default with the reason `DISABLED` (as the Go SDK does), rather

@@ -59,16 +59,20 @@ void main() {
       ]);
     });
 
-    // conformance: when-active (the context half)
-    test('a context fhubWhenActive, in any case, is dropped', () {
+    test('fhubWhenActive is an ordinary key, its case kept', () {
       final mapped = mapEvaluationContext({
         'targetingKey': 'lingling',
-        'fhubWhenActive': '2020-01-01T00:00:00Z',
-        'FHUBWHENACTIVE': '2020-01-01T00:00:00Z',
+        'fhubWhenActive': 'always wonder',
         'shop': 'kwong pastry',
       });
-      expect(mapped.attributes, {'shop': 'kwong pastry'});
-      expect(mapped.header, 'shop=kwong%20pastry,userkey=lingling');
+      expect(mapped.attributes, {
+        'fhubWhenActive': 'always wonder',
+        'shop': 'kwong pastry',
+      });
+      expect(
+        mapped.header,
+        'fhubWhenActive=always%20wonder,shop=kwong%20pastry,userkey=lingling',
+      );
     });
 
     // conformance: date-time-wire-value

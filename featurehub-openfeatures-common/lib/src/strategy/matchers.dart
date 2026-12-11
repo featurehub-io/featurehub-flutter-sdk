@@ -2,10 +2,23 @@ import 'package:featurehub_client_api/api.dart';
 
 import 'js_compat.dart';
 import 'netmask.dart';
+import 'semver.dart';
 
 /// Matches one supplied context value against a strategy attribute.
+///
+/// [match] judges ONE element of what the context supplied; NOT_EQUALS and
+/// EXCLUDES are that element's own. ApplyFeature drops the elements that do
+/// not [converts] convert, and needs every remaining element to match
+/// NOT_EQUALS and EXCLUDES, any one for the other conditionals
+/// (rollout-strategies.yaml algorithm.attributes_match).
 abstract interface class StrategyMatcher {
   bool match(Object suppliedValue, FeatureRolloutStrategyAttribute attr);
+
+  /// False if [suppliedValue] does not convert to this matcher's type (not a
+  /// number, version, date-time, boolean or IPv4 address or block), so it is
+  /// dropped as if the context had not supplied it. [match] is still false
+  /// for such a value.
+  bool converts(Object suppliedValue);
 }
 
 /// Finds the [StrategyMatcher] for a strategy attribute's field type.
@@ -26,21 +39,34 @@ bool _regexMatch(String value, String pattern) {
   }
 }
 
+/// BOOLEAN (rollout-strategies.yaml matchers.BOOLEAN): a boolean, or `true`
+/// / `false` in any case. Anything else is not a boolean: a supplied one is
+/// dropped, values are ignored.
 class BooleanMatcher implements StrategyMatcher {
   const BooleanMatcher();
 
-  static bool _toBool(Object v) => v is bool ? v : jsToString(v) == 'true';
+  static bool? _toBool(Object? v) {
+    if (v is bool) return v;
+    if (v is! String) return null;
+    return switch (v.toLowerCase()) {
+      'true' => true,
+      'false' => false,
+      _ => null,
+    };
+  }
+
+  @override
+  bool converts(Object suppliedValue) => _toBool(suppliedValue) != null;
 
   @override
   bool match(Object suppliedValue, FeatureRolloutStrategyAttribute attr) {
-    final values = attr.values
-        .where((v) => v != null)
-        .map((v) => _toBool(v as Object))
-        .toList();
+    // only the first value that is a boolean is relevant
+    final values = attr.values.map(_toBool).nonNulls.toList();
 
     if (values.isEmpty) return false;
 
     final val = _toBool(suppliedValue);
+    if (val == null) return false;
 
     // only the first value is relevant
     if (attr.conditional == _Cond.EQUALS) return val == values[0];
@@ -52,6 +78,10 @@ class BooleanMatcher implements StrategyMatcher {
 
 class StringMatcher implements StrategyMatcher {
   const StringMatcher();
+
+  /// every value is a string
+  @override
+  bool converts(Object suppliedValue) => true;
 
   @override
   bool match(Object suppliedValue, FeatureRolloutStrategyAttribute attr) =>
@@ -137,6 +167,10 @@ class DateMatcher extends StringMatcher {
   const DateMatcher();
 
   @override
+  bool converts(Object suppliedValue) =>
+      parseIsoDateTime(suppliedValue) != null;
+
+  @override
   bool match(Object suppliedValue, FeatureRolloutStrategyAttribute attr) {
     final parsed = parseIsoDateTime(suppliedValue);
     if (parsed == null) return false;
@@ -153,6 +187,10 @@ class DateMatcher extends StringMatcher {
 
 class DateTimeMatcher extends StringMatcher {
   const DateTimeMatcher();
+
+  @override
+  bool converts(Object suppliedValue) =>
+      parseIsoDateTime(suppliedValue) != null;
 
   @override
   bool match(Object suppliedValue, FeatureRolloutStrategyAttribute attr) {
@@ -175,16 +213,20 @@ class NumberMatcher implements StrategyMatcher {
   const NumberMatcher();
 
   @override
+  bool converts(Object suppliedValue) => strictNumber(suppliedValue) != null;
+
+  @override
   bool match(Object comparedValue, FeatureRolloutStrategyAttribute attr) {
     // a supplied value that is not a number never matches, whatever the
-    // conditional; values that are not numbers are ignored
-    final suppliedValue = strictNumber(comparedValue);
+    // conditional; values that are not numbers are ignored. Numbers compare
+    // as doubles (2.50 equals 2.5)
+    final suppliedValue = strictNumber(comparedValue)?.toDouble();
     if (suppliedValue == null) return false;
 
-    final valid = attr.values.where((v) => strictNumber(v) != null).toList();
-    final nums = valid.map((v) => strictNumber(v)!).toList();
-    final asString = jsToString(suppliedValue);
-    final strings = _stringValues(valid);
+    final nums = [
+      for (final v in attr.values)
+        if (strictNumber(v) case final n?) n.toDouble(),
+    ];
 
     switch (attr.conditional) {
       case _Cond.EQUALS:
@@ -199,44 +241,57 @@ class NumberMatcher implements StrategyMatcher {
         return nums.any((v) => suppliedValue <= v);
       case _Cond.NOT_EQUALS:
         return !nums.any((v) => suppliedValue == v);
-      // the below are string comparisons
+      // string conditionals have no meaning for a number
       case _Cond.INCLUDES:
-        return strings.any((v) => asString.contains(v));
       case _Cond.EXCLUDES:
-        return !strings.any((v) => asString.contains(v));
       case _Cond.REGEX:
-        return strings.any((v) => _regexMatch(asString, v));
       case _Cond.ENDS_WITH:
-        return strings.any((v) => asString.endsWith(v));
       case _Cond.STARTS_WITH:
-        return strings.any((v) => asString.startsWith(v));
+        return false;
     }
   }
 }
 
+/// SEMANTIC_VERSION: SemVer 2.0.0 versions compared by precedence, and
+/// node-semver ranges for INCLUDES / EXCLUDES (rollout-strategies.yaml 2.0.0
+/// matchers.SEMANTIC_VERSION).
 class SemanticVersionMatcher implements StrategyMatcher {
   const SemanticVersionMatcher();
 
   @override
+  bool converts(Object suppliedValue) =>
+      SemVer.tryParse(jsToString(suppliedValue)) != null;
+
+  @override
   bool match(Object comparedValue, FeatureRolloutStrategyAttribute attr) {
+    // a supplied value that is not a version never matches, whatever the
+    // conditional
+    final supplied = SemVer.tryParse(jsToString(comparedValue));
+    if (supplied == null) return false;
+
     final vals = _stringValues(attr.values);
-    final suppliedValue = jsToString(comparedValue);
+
+    // values that are not versions (or ranges) are ignored
+    Iterable<SemVer> versions() => vals.map(SemVer.tryParse).nonNulls;
+    Iterable<SemVerRange> ranges() => vals.map(SemVerRange.tryParse).nonNulls;
 
     switch (attr.conditional) {
-      case _Cond.INCLUDES:
       case _Cond.EQUALS:
-        return vals.any((v) => semverCompare(suppliedValue, v) == 0);
-      case _Cond.GREATER:
-        return vals.any((v) => semverCompare(suppliedValue, v) > 0);
-      case _Cond.GREATER_EQUALS:
-        return vals.any((v) => semverCompare(suppliedValue, v) >= 0);
-      case _Cond.LESS:
-        return vals.any((v) => semverCompare(suppliedValue, v) < 0);
-      case _Cond.LESS_EQUALS:
-        return vals.any((v) => semverCompare(suppliedValue, v) <= 0);
+        return versions().any((v) => supplied.compareTo(v) == 0);
       case _Cond.NOT_EQUALS:
+        return !versions().any((v) => supplied.compareTo(v) == 0);
+      case _Cond.GREATER:
+        return versions().any((v) => supplied.compareTo(v) > 0);
+      case _Cond.GREATER_EQUALS:
+        return versions().any((v) => supplied.compareTo(v) >= 0);
+      case _Cond.LESS:
+        return versions().any((v) => supplied.compareTo(v) < 0);
+      case _Cond.LESS_EQUALS:
+        return versions().any((v) => supplied.compareTo(v) <= 0);
+      case _Cond.INCLUDES:
+        return ranges().any((r) => r.test(supplied));
       case _Cond.EXCLUDES:
-        return vals.any((v) => semverCompare(suppliedValue, v) != 0);
+        return !ranges().any((r) => r.test(supplied));
       case _Cond.ENDS_WITH:
       case _Cond.STARTS_WITH:
       case _Cond.REGEX:
@@ -247,6 +302,17 @@ class SemanticVersionMatcher implements StrategyMatcher {
 
 class IPNetworkMatcher implements StrategyMatcher {
   const IPNetworkMatcher();
+
+  /// an IPv4 address or block; an IPv6 or invalid one is dropped
+  @override
+  bool converts(Object suppliedValue) {
+    try {
+      Netmask(jsToString(suppliedValue));
+      return true;
+    } on FormatException {
+      return false;
+    }
+  }
 
   @override
   bool match(Object comparedValue, FeatureRolloutStrategyAttribute attr) {
