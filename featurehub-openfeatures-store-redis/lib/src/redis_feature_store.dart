@@ -36,6 +36,9 @@ const redisStoreSource = 'redis-store';
 /// from a full set that this process last saw in Redis (one another process
 /// has added since is kept).
 ///
+/// Only features from FeatureHub are written: not those another store (such
+/// as a local YAML file) supplies.
+///
 /// Only client-evaluated API keys are supported: features evaluated by
 /// FeatureHub for one context must not be shared with others. Redis Cluster
 /// is not supported.
@@ -211,7 +214,9 @@ class RedisFeatureStore implements FeatureStore {
   Future<void> refresh() => _serial(_refreshFromRedis);
 
   void _update(RawFeatureUpdate update) {
-    if (update.source == redisStoreSource) return;
+    // only FeatureHub's own features are shared: not those this store loaded,
+    // nor those another store (e.g. a local YAML file) supplied
+    if (update.source != featureHubEdgeSource) return;
     final Future<void> Function() handler = switch (update) {
       FeaturesReceived(:final features) => () => _processUpdates(features),
       FeatureReceived(:final feature) => () => _processUpdate(feature),
@@ -285,31 +290,55 @@ class RedisFeatureStore implements FeatureStore {
   /// Writes [incoming] (and removes [removed]) into what Redis holds,
   /// merging with whatever another process wrote, and retrying when one
   /// writes meanwhile.
+  ///
+  /// When Redis holds no readable features, a [fullSet] is written as it is,
+  /// but anything else (one feature) is merged with the features this
+  /// process last saw in Redis, or not written if it has seen none: written
+  /// alone, it would be loaded by every other process as the whole set.
   Future<void> _storeFeatures(
     List<FeatureState> incoming, {
     Set<String> removed = const {},
+    bool fullSet = false,
   }) async {
     for (var attempt = 0; attempt < retryUpdateCount; attempt++) {
       await _redis.watch(_shaKey);
-      final current = await _redis.get(_shaKey);
-      final stored = current == null ? null : await _readFeatures();
-      final toWrite = stored == null
-          ? incoming
-          : _merge(incoming, stored, removed: removed);
-      final sha = featuresSha(toWrite);
+      final bool written;
+      final List<FeatureState> toWrite;
+      final String sha;
+      try {
+        final current = await _redis.get(_shaKey);
+        final stored =
+            (current == null ? null : await _readFeatures()) ??
+            (fullSet ? const <FeatureState>[] : _known);
+        if (stored == null) {
+          // the next full set from FeatureHub writes them all
+          await _redis.unwatch();
+          _log.fine(
+            'RedisFeatureStore: Redis holds no features; waiting for a full '
+            'set before writing',
+          );
+          return;
+        }
+        toWrite = _merge(incoming, stored, removed: removed);
+        sha = featuresSha(toWrite);
 
-      if (current == sha) {
-        // nothing to change (ours are the same, or all older)
-        await _redis.unwatch();
-        _lastSha = sha;
-        _known = toWrite;
-        return;
+        if (current == sha) {
+          // nothing to change (ours are the same, or all older)
+          await _redis.unwatch();
+          _lastSha = sha;
+          _known = toWrite;
+          return;
+        }
+
+        written = await _redis.setAll({
+          _shaKey: sha,
+          _featuresKey: jsonEncode(toWrite.map((f) => f.toJson()).toList()),
+        });
+      } catch (_) {
+        // the connection must not be left watching
+        await _redis.unwatch().catchError((_) {});
+        rethrow;
       }
-
-      final written = await _redis.setAll({
-        _shaKey: sha,
-        _featuresKey: jsonEncode(toWrite.map((f) => f.toJson()).toList()),
-      });
       if (written) {
         _lastSha = sha;
         _known = toWrite;
@@ -333,6 +362,7 @@ class RedisFeatureStore implements FeatureStore {
     final ids = {for (final f in features) f.id};
     return _storeFeatures(
       features,
+      fullSet: true,
       removed: {
         for (final f in _known ?? const <FeatureState>[])
           if (!ids.contains(f.id)) f.id,

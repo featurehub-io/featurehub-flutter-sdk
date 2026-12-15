@@ -232,16 +232,22 @@ class FeatureHubRestClient {
 
   /// Loads the features in [response]. The next poll is allowed the timeout
   /// after [requestedAt] (when the request was made; by default now).
+  ///
+  /// If [isCurrent] returns false once the body has been read (the request
+  /// timed out, or the context changed meanwhile), nothing is loaded.
   Future<void> decodeResponse(
     ApiResponse response, {
     DateTime? requestedAt,
+    bool Function()? isCurrent,
   }) async {
     if (response.statusCode == 200 || response.statusCode == 236) {
       final body = response.body;
       if (body == null) {
         throw const FormatException('FeatureHub sent no features');
       }
-      final decoded = jsonDecode(await utf8.decodeStream(body));
+      final text = await utf8.decodeStream(body);
+      if (isCurrent != null && !isCurrent()) return;
+      final decoded = jsonDecode(text);
       final features = featuresFromEnvironments(decoded);
       // only from a body with features: a 304, 4xx or 5xx (perhaps from a
       // proxy or gateway) never changes how often clients poll
@@ -302,6 +308,14 @@ class FeatureHubRestClient {
     final sha = contextShaOf(sentHeader);
 
     final requestedAt = DateTime.now();
+    // a request that timed out is abandoned, but its response may still
+    // arrive, perhaps after a later request's: it must not be loaded then
+    var timedOut = false;
+    // the context changed while this was in flight: its features are the
+    // previous context's, and the forced request the change made (queued
+    // behind this one) brings the new context's
+    bool isCurrent() => !timedOut && xFeatureHubHeader == sentHeader;
+
     Future<void> fetch() async {
       try {
         final response = await _api.apiDelegate.getFeatureStates(
@@ -311,14 +325,15 @@ class FeatureHubRestClient {
           sdkVersion: edgeSdkVersion,
           hostQuery: _hostQuery,
         );
-        // the context changed while this was in flight: its features are
-        // the previous context's, and the forced request the change made
-        // (queued behind this one) brings the new context's
-        if (xFeatureHubHeader != sentHeader) {
+        if (!isCurrent()) {
           await response.body?.drain<void>();
           return;
         }
-        await decodeResponse(response, requestedAt: requestedAt);
+        await decodeResponse(
+          response,
+          requestedAt: requestedAt,
+          isCurrent: isCurrent,
+        );
       } on ApiException catch (e) {
         // the client throws for error statuses
         if (!_isRejection(e.code)) rethrow;
@@ -327,7 +342,20 @@ class FeatureHubRestClient {
     }
 
     final limit = requestTimeout;
-    await (limit == null ? fetch() : fetch().timeout(limit));
+    if (limit == null) {
+      await fetch();
+    } else {
+      await fetch().timeout(
+        limit,
+        onTimeout: () {
+          timedOut = true;
+          throw TimeoutException(
+            'FeatureHub did not respond within $limit',
+            limit,
+          );
+        },
+      );
+    }
 
     return _repository;
   }
