@@ -1,6 +1,6 @@
-# Example: the todo-server end-to-end tests
+# The todo-server end-to-end tests
 
-This example uses the provider as an end-to-end test harness. It is a Dart
+These tests use the provider as an end-to-end test harness. It is a Dart
 implementation of FeatureHub's todo-server tests
 ([`todo-server-tests.yaml`](https://github.com/featurehub-io/featurehub-sdk-docs/blob/main/specs/todo-server-tests.yaml)),
 written as standard `package:test` tests.
@@ -32,7 +32,7 @@ repository's
 APP_SERVER_URL=http://localhost:8099 \
 FEATUREHUB_EDGE_URL=http://localhost:8085 \
 FEATUREHUB_CLIENT_API_KEY='default/<environment id>/<client-evaluated key>' \
-dart test example/todo_server_test.dart
+dart test e2e/todo_server_test.dart
 ```
 
 | Variable | Meaning |

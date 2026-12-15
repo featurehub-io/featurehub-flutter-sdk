@@ -1,0 +1,7 @@
+# a .pubignore replaces .gitignore for publishing, so its entries are repeated
+.dart_tool/
+build/
+pubspec.lock
+
+# the todo-server end-to-end tests: run from this repository, not published
+e2e/

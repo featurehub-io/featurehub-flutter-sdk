@@ -2,9 +2,11 @@
 @TestOn('vm')
 library;
 
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:dio/dio.dart';
 import 'package:featurehub_openfeatures_common/featurehub_openfeatures_common.dart';
 import 'package:test/test.dart';
 
@@ -16,6 +18,28 @@ class _Request {
   final Object? body;
 
   _Request(this.method, this.path, this.query, this.headers, this.body);
+}
+
+/// Never answers; records whether the request was cancelled.
+class _NeverAnswers implements HttpClientAdapter {
+  var cancelled = false;
+
+  @override
+  Future<ResponseBody> fetch(
+    RequestOptions options,
+    Stream<List<int>>? requestStream,
+    Future<void>? cancelFuture,
+  ) {
+    final answer = Completer<ResponseBody>();
+    cancelFuture?.then((_) {
+      cancelled = true;
+      answer.completeError(StateError('cancelled'));
+    });
+    return answer.future;
+  }
+
+  @override
+  void close({bool force = false}) {}
 }
 
 void main() {
@@ -82,6 +106,22 @@ void main() {
       expect(request.body, {'value': 'char-siu', 'lock': false});
     });
 
+    test('protocol headers among the extra headers are not sent', () async {
+      await FeatureHubFeatureUpdater(
+        host: host,
+        apiKey: 'default/lingling/kwong*orm',
+        headers: const {
+          'X-FeatureHub': 'userkey=ling',
+          'if-none-match': '"omu"',
+          'x-fwend': 'tofu',
+        },
+      ).update('juad', const FeatureUpdate.lock(true));
+      final headers = requests.single.headers;
+      expect(headers.containsKey('x-featurehub'), false);
+      expect(headers.containsKey('if-none-match'), false);
+      expect(headers['x-fwend'], 'tofu');
+    });
+
     test('a host query string is kept after the path', () async {
       await updater(
         at: '$host/?region=isaan&sdk_version=9',
@@ -143,6 +183,21 @@ void main() {
       );
       expect(result.outcome, FeatureUpdateOutcome.unavailable);
       expect(result.retryAfter, const Duration(seconds: 30));
+    });
+
+    test('an update that times out fails, and is cancelled', () async {
+      final adapter = _NeverAnswers();
+      final result = await FeatureHubFeatureUpdater(
+        host: host,
+        apiKey: 'default/lingling/kwong*orm',
+        requestTimeout: const Duration(milliseconds: 100),
+        dio: Dio()..httpClientAdapter = adapter,
+      ).update('juad', const FeatureUpdate.lock(true));
+      expect(result.outcome, FeatureUpdateOutcome.failed);
+      expect(result.error, isA<TimeoutException>());
+      // the request is abandoned, not left waiting for an answer
+      await pumpEventQueue();
+      expect(adapter.cancelled, true);
     });
 
     test('a network error fails, without a status', () async {

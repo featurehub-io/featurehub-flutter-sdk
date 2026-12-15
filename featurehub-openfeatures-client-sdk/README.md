@@ -13,6 +13,9 @@ features in the background once they are older than 30 seconds), active
 polling, or streaming (the browser's native `EventSource` on the web,
 `featurehub_sse_client` elsewhere).
 
+Coming from `featurehub_client_sdk`? See
+[Migrating from `featurehub_client_sdk`](../featurehub-openfeatures-common/README.md#migrating-from-featurehub_client_sdk).
+
 ## Usage
 
 ```dart
@@ -30,8 +33,7 @@ await api.setProviderAndWait(
 final enabled = api.getClient().getBooleanValue('new-checkout', false);
 ```
 
-The [example](example/README.md) uses the provider, with `FeatureHubFeatureUpdater`, as the harness for
-FeatureHub's end-to-end todo-server tests.
+[`example/main.dart`](example/main.dart) reads a flag with the provider.
 
 ## API keys
 

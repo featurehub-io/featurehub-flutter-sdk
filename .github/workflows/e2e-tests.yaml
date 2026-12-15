@@ -3,7 +3,7 @@ name: e2e-tests
 # end to end tests: runs the OpenFeature server provider's example todo server (Dockerfile,
 # featurehub-openfeatures-server-sdk/example/) against a FeatureHub party server and drives it with the todo-server
 # tests (featurehub-sdk-docs specs/todo-server-tests.yaml), once streaming and once polling: the JavaScript SDK's
-# cucumber tests, and this repository's own Dart ones (featurehub-openfeatures-client-sdk/example/), which also check
+# cucumber tests, and this repository's own Dart ones (featurehub-openfeatures-client-sdk/e2e/), which also check
 # the client provider and its feature updater (FeatureHubFeatureUpdater). The Dart tests run a third time reading their
 # features from the todo server's GET /features (FEATUREHUB_SNAPSHOT_URL).
 #
@@ -151,7 +151,7 @@ jobs:
             --env-file adk-env/client.env \
             --name dart-sse-client \
             dart:3.12 \
-            sh -c "dart pub get && dart test example/todo_server_test.dart -r expanded"
+            sh -c "dart pub get && dart test e2e/todo_server_test.dart -r expanded"
 
       - name: Run todo-server again in polling mode
         # polling test mode (FEATUREHUB_TEST_POLLING, for test processes only) lets it poll every second
@@ -211,7 +211,7 @@ jobs:
             --env-file adk-env/client.env \
             --name dart-poll-client \
             dart:3.12 \
-            sh -c "dart pub get && dart test example/todo_server_test.dart -r expanded -t todo-api"
+            sh -c "dart pub get && dart test e2e/todo_server_test.dart -r expanded -t todo-api"
 
       - name: Run the Dart todo-server tests reading features from the todo server
         # the client provider polls the todo server's GET /features (featuresUrl) instead of Edge, so each change
@@ -229,7 +229,7 @@ jobs:
             --env-file adk-env/client.env \
             --name dart-snapshot-client \
             dart:3.12 \
-            sh -c "dart pub get && dart test example/todo_server_test.dart -r expanded -t todo-api"
+            sh -c "dart pub get && dart test e2e/todo_server_test.dart -r expanded -t todo-api"
 
       - name: Print logs on failure
         if: failure()

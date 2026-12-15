@@ -7,7 +7,7 @@
 //   APP_SERVER_URL=http://localhost:8099 \
 //   FEATUREHUB_EDGE_URL=http://localhost:8085 \
 //   FEATUREHUB_CLIENT_API_KEY='default/<environment>/<client-evaluated key>' \
-//   dart test example/todo_server_test.dart
+//   dart test e2e/todo_server_test.dart
 //
 // Add -t todo-api to check only the todo server (and its SDK), or
 // -t featurehub-only to check only this SDK's updater and client.

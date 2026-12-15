@@ -11,6 +11,9 @@ local repository, kept up to date by streaming (server-sent events), polling
 or passive refresh, and resolves every flag from it: there is no network call
 per flag.
 
+Coming from `featurehub_client_sdk`? See
+[Migrating from `featurehub_client_sdk`](../featurehub-openfeatures-common/README.md#migrating-from-featurehub_client_sdk).
+
 ## Usage
 
 ```dart
