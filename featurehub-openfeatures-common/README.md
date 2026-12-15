@@ -27,8 +27,51 @@ what they share:
 - raw feature updates and the `FeatureStore` interface, for stores that keep
   a copy of the features (see below).
 
-The FeatureHub API it was built from (the previous `featurehub_client_sdk`)
-is still available and is documented below.
+This package replaces `featurehub_client_sdk`, which is no longer
+developed; see [Migrating from `featurehub_client_sdk`](#migrating-from-featurehub_client_sdk).
+Its repository API (`ClientFeatureRepository` and the classes around it)
+is still available here, and is documented from
+[Getting started](#getting-started).
+
+## Migrating from `featurehub_client_sdk`
+
+`featurehub_client_sdk` 1.5.0 was a single package for Flutter, the web and
+servers. It is replaced by an OpenFeature provider for each kind of
+application, on top of this package:
+
+| You used `featurehub_client_sdk` in | Use instead |
+|---|---|
+| a Flutter app or a browser | [`featurehub_openfeatures_client_sdk`](../featurehub-openfeatures-client-sdk) |
+| a server or command line application | [`featurehub_openfeatures_server_sdk`](../featurehub-openfeatures-server-sdk) |
+
+The providers connect, poll or stream, and track readiness for you, so most
+applications replace their setup code with a provider and read flags
+through the OpenFeature client. The repository is still there
+(`provider.repository`) for code that reads features from it directly.
+
+To keep using the repository API without OpenFeature, depend on this
+package and change the imports from
+`package:featurehub_client_sdk/featurehub.dart` to
+`package:featurehub_openfeatures_common/featurehub.dart`. Then:
+
+| `featurehub_client_sdk` 1.5.0 | Now |
+|---|---|
+| `FeatureHubConfig(host, apiKeys, repository)` | `FeatureHubRestClient(host, apiKeys, repository)`, or a `FeatureHubConnection` (see [Transports](#transports)) |
+| `FeatureHubSimpleApi` | `FeatureHubRestClient` (`FeatureHubSimpleApi` remains, deprecated) |
+| `EventSourceRepositoryListener(url, apiKey, repository)` | unchanged, or a `FeatureHubConnection` with `FeatureHubUpdateMode.streaming` |
+| `ClientFeatureRepository`, `ClientContext`, `FeatureStateHolder` | unchanged |
+| `GoogleAnalyticsListener` and the analytics events | removed: use an OpenFeature hook to record evaluations |
+
+Behaviour that changed:
+
+- **Client-evaluated API keys** (containing `*`) are supported: the rollout
+  strategies are evaluated on the device or server, and the context is never
+  sent to FeatureHub.
+- **Readiness** has a `Stale` state, and `Failed` is only reported before
+  any features arrive (see [Failure](#failure)).
+- **Polling** follows the interval FeatureHub asks for (its `pollInterval`),
+  not the `Cache-Control` header, and a rejected API key (any 4xx) stops
+  further requests.
 
 ## Feature stores
 
@@ -343,7 +386,7 @@ Add dependency:
 
 ```yaml
 dependencies:
-  featurehub_openfeatures_common: ^1.3.0 #latest version
+  featurehub_openfeatures_common: ^1.0.0
 ```
 
 Add import package:
@@ -357,7 +400,7 @@ Follow these 3 steps to connecting to FeatureHub:
 Find and copy your _Server evaluated API Key_ from the FeatureHub Admin Console on the API Keys page -
 you will use this in your code to configure feature updates for your environments.
 It should look similar to this: ```default/806d0fe8-2842-4d17-9e1f-1c33eedc5f31/tnZHPUIKV9GPM4u0koKPk1yZ3aqZgKNI7b6CT76q```.
-Note: This SDK only accepts _Server evaluated API key_ which is designed for insecure clients, e.g. Browser or Mobile. This also means you evaluate one user per client. More on this [here](https://docs.featurehub.io/#_client_and_server_api_keys)
+A _Server evaluated API key_ is designed for insecure clients, e.g. Browser or Mobile, and evaluates one user per client; a _Client evaluated API key_ (containing `*`) evaluates the strategies locally (see [Client-evaluated API keys](#client-evaluated-api-keys)). More on this [here](https://docs.featurehub.io/#_client_and_server_api_keys)
 
 ### 2. Connect to the FeatureHub server:
 
@@ -577,8 +620,3 @@ Sample code might look like this:
 final _api = FeatureServiceApiDelegate(ApiClient(basePath: hostURL));
 _api.setFeatureState(apiKey, featureKey, FeatureStateUpdate()..lock = false ..value = 'TEST'); 
 ```   
-
-## Client-side evaluation
-
-We are not planning on implementing Client Side evaluation for Dart without direct request as it is mostly used client side in Flutter
-apps.

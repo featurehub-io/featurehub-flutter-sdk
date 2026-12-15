@@ -209,19 +209,36 @@ class FeatureHubFeatureUpdater {
     String featureKey,
     FeatureUpdate update,
   ) async {
+    // a request that times out is cancelled, not left running
+    final cancel = CancelToken();
     try {
       final response = await _dio
           .put<String>(
             urlFor(featureKey),
             data: jsonEncode(update.toJson()),
             options: Options(
-              headers: {...headers, 'content-type': 'application/json'},
+              // an update carries no x-featurehub, whatever the extra
+              // headers hold
+              headers: {
+                ...withoutProtocolHeaders(headers),
+                'content-type': 'application/json',
+              },
               responseType: ResponseType.plain,
               // every status is an outcome, not an exception
               validateStatus: (_) => true,
             ),
+            cancelToken: cancel,
           )
-          .timeout(requestTimeout);
+          .timeout(
+            requestTimeout,
+            onTimeout: () {
+              cancel.cancel('no answer within $requestTimeout');
+              throw TimeoutException(
+                'FeatureHub did not answer within $requestTimeout',
+                requestTimeout,
+              );
+            },
+          );
       final status = response.statusCode;
       if (status == null) {
         return const FeatureUpdateResult(FeatureUpdateOutcome.failed);
