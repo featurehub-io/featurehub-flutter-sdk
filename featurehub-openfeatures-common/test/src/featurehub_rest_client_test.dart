@@ -1,4 +1,8 @@
+import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
+
+import 'package:dio/dio.dart';
 
 import 'package:featurehub_client_api/api.dart';
 import 'package:featurehub_openfeatures_common/featurehub.dart';
@@ -67,5 +71,67 @@ void main() {
     await config.decodeResponse(response);
     expect(config.isConnectionDead, false);
     verifyNever(() => repository.markEnvironmentStale());
+  });
+
+  test('a response to a request that timed out is not loaded', () async {
+    // the first request is answered late, with the features as they were
+    // before 'orm' was added; the second at once, with 'orm'
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    var requests = 0;
+    final lateAnswered = Completer<void>();
+    server.listen((request) async {
+      final first = requests++ == 0;
+      final features = [
+        {
+          'id': 'l1',
+          'key': 'ling',
+          'version': 1,
+          'type': 'BOOLEAN',
+          'value': true,
+        },
+        if (!first)
+          {
+            'id': 'o1',
+            'key': 'orm',
+            'version': 1,
+            'type': 'BOOLEAN',
+            'value': true,
+          },
+      ];
+      if (first) await Future<void>.delayed(const Duration(milliseconds: 300));
+      request.response
+        ..headers.contentType = ContentType.json
+        ..write(
+          jsonEncode([
+            {'id': 'env', 'features': features},
+          ]),
+        );
+      await request.response.close();
+      if (first) lateAnswered.complete();
+    });
+
+    final repo = ClientFeatureRepository();
+    final client = FeatureHubRestClient(
+      'http://${server.address.host}:${server.port}',
+      ['default/env/kwong'],
+      repo,
+      requestTimeout: const Duration(milliseconds: 100),
+      // without Dio's own receive timeout, so the late response arrives
+      dio: Dio(),
+    );
+
+    await expectLater(
+      client.request(force: true),
+      throwsA(isA<TimeoutException>()),
+    );
+    await client.request(force: true);
+    expect(repo.feature('orm').exists, isTrue);
+
+    await lateAnswered.future;
+    await Future<void>.delayed(const Duration(milliseconds: 50));
+    expect(repo.feature('orm').exists, isTrue);
+
+    repo.shutdown();
+    await server.close(force: true);
   });
 }

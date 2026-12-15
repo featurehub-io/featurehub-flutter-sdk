@@ -18,6 +18,11 @@ class FakeRedis implements RedisCommands {
   var setAllCalls = 0;
   var closed = false;
 
+  /// Makes [setAll] throw, as a lost connection would.
+  var failSetAll = false;
+
+  bool get watching => _watched != null;
+
   /// Called between WATCH and EXEC, e.g. to simulate another writer.
   void Function()? beforeExec;
 
@@ -42,6 +47,7 @@ class FakeRedis implements RedisCommands {
   @override
   Future<bool> setAll(Map<String, String> values) async {
     setAllCalls++;
+    if (failSetAll) throw StateError('connection lost');
     beforeExec?.call();
     final watched = _watched;
     _watched = null;
@@ -268,6 +274,19 @@ void main() {
       expect(stored().map((f) => f.id), ['other']);
     });
 
+    test('features another store supplied are not written', () async {
+      repo.notify(SSEResultState.features, [
+        _feature('chago', 0),
+      ], source: 'local-yaml-store');
+      repo.notify(
+        SSEResultState.feature,
+        _feature('fiona', 0),
+        source: 'local-yaml-store',
+      );
+      await _settle();
+      expect(redis.data, isEmpty);
+    });
+
     test('its own updates are ignored', () async {
       repo.notify(SSEResultState.features, [
         _feature('a', 1),
@@ -303,10 +322,37 @@ void main() {
       expect(redis.setAllCalls, 0);
     });
 
-    test('is written when Redis is empty', () async {
-      repo.notify(SSEResultState.feature, _feature('a', 1));
+    test('is not written alone when Redis holds nothing', () async {
+      repo.notify(SSEResultState.feature, _feature('ling', 1));
       await _settle();
-      expect(stored().single.id, 'a');
+      expect(redis.data, isEmpty);
+    });
+
+    test(
+      'is merged with the last features seen when Redis lost them',
+      () async {
+        repo.notify(SSEResultState.features, [
+          _feature('ling', 1),
+          _feature('orm', 1),
+        ]);
+        await _settle();
+        // the features expire, or are unreadable, but the SHA remains
+        redis.set(_featuresKey, 'not json');
+        repo.notify(SSEResultState.feature, _feature('kwong', 1));
+        await _settle();
+        expect(
+          stored().map((f) => f.id),
+          unorderedEquals(['ling', 'orm', 'kwong']),
+        );
+      },
+    );
+
+    test('stops watching when a write fails', () async {
+      external([_feature('ling', 1)]);
+      redis.failSetAll = true;
+      repo.notify(SSEResultState.feature, _feature('orm', 1));
+      await _settle();
+      expect(redis.watching, isFalse);
     });
   });
 
