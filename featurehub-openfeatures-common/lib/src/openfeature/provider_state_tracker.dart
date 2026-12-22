@@ -1,5 +1,7 @@
 import 'dart:async';
 
+import 'package:featurehub_client_api/api.dart';
+
 import '../repository.dart';
 
 /// Why a provider went stale (see [ProviderStateTracker]).
@@ -37,7 +39,8 @@ class ProviderStateTracker {
   final void Function(List<String> flagsChanged) onFlagsChanged;
 
   final _subscriptions = <StreamSubscription<Object?>>[];
-  Map<String, int> _versions;
+  Map<String, _Seen> _seen;
+  int _contexts;
   bool _stale = false;
   bool _contextLate = false;
 
@@ -48,7 +51,8 @@ class ProviderStateTracker {
     this.repository, {
     required this.onStale,
     required this.onFlagsChanged,
-  }) : _versions = _currentVersions(repository) {
+  }) : _seen = _current(repository),
+       _contexts = repository.contextsReceived {
     _subscriptions
       ..add(
         // not readiness: a Stale readiness alone is a context change in
@@ -91,22 +95,35 @@ class ProviderStateTracker {
     onStale(cause);
   }
 
-  static Map<String, int> _currentVersions(ClientFeatureRepository repo) => {
-    for (final fs in repo.featureStates) fs.key: fs.version,
+  static Map<String, _Seen> _current(ClientFeatureRepository repo) => {
+    for (final fs in repo.featureStates)
+      fs.key: (
+        version: fs.version,
+        id: fs.id,
+        type: fs.type,
+        locked: fs.l == true,
+        value: fs.value,
+        strategy: fs.v,
+      ),
   };
 
   void _changed() {
-    final versions = _currentVersions(repository);
+    final current = _current(repository);
+    // another context's features have other values, though none has changed
+    final newContext = _contexts != repository.contextsReceived;
+    _contexts = repository.contextsReceived;
+    bool same(_Seen? a, _Seen b) =>
+        newContext ? a?.version == b.version && a?.id == b.id : a == b;
     final late = _contextLate && repository.readyness == Readyness.Ready;
     if (late) _contextLate = false;
     final changed = <String>{
-      if (late) ...versions.keys,
-      for (final e in versions.entries)
-        if (_versions[e.key] != e.value) e.key,
-      for (final key in _versions.keys)
-        if (!versions.containsKey(key)) key,
+      if (late) ...current.keys,
+      for (final e in current.entries)
+        if (!same(_seen[e.key], e.value)) e.key,
+      for (final key in _seen.keys)
+        if (!current.containsKey(key)) key,
     };
-    _versions = versions;
+    _seen = current;
     if (changed.isNotEmpty) onFlagsChanged(changed.toList());
   }
 
@@ -117,3 +134,13 @@ class ProviderStateTracker {
     _subscriptions.clear();
   }
 }
+
+/// What of a feature is a change to report when it differs.
+typedef _Seen = ({
+  int version,
+  String id,
+  FeatureValueType? type,
+  bool locked,
+  Object? value,
+  String? strategy,
+});

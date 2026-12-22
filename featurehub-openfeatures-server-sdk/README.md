@@ -93,6 +93,8 @@ return Response.ok(
   would get its values: the store refuses to attach, and is never ready. The
   same goes for a `featuresUrl` or your own transport with `sendContext`:
   set it to false.
+- In catch and release mode it serves the latest features, including updates
+  the provider's own flags are still holding back.
 
 The repository's `Dockerfile` builds the example into an image (build it from
 the repository root), with `/health/liveness` and `/health/readiness` for

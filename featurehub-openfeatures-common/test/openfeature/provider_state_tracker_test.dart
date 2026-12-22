@@ -83,4 +83,57 @@ void main() {
     await _pump();
     expect(events, ['stale environmentStale']);
   });
+
+  group('a flag that changes without a new version', () {
+    FeatureState pastry({String value = 'mango', String? v, bool? l}) =>
+        _pastry.copyWith(value: value, v: v, l: l);
+
+    for (final (name, changed) in [
+      ('value', pastry(value: 'durian')),
+      ('strategy', pastry(v: 'by-date')),
+    ]) {
+      test('is reported: $name', () async {
+        track();
+        repo.notify(SSEResultState.features, [changed]);
+        await _pump();
+        expect(events, ['changed [kwong-pastry]']);
+        repo.notify(SSEResultState.features, [changed]);
+        await _pump();
+        expect(events, hasLength(1));
+      });
+    }
+
+    // conformance: value-changes-without-version
+    test('is reported once: a value and a lock', () async {
+      FeatureState chago({bool locked = false}) => FeatureState(
+        id: 'fv-chago',
+        key: 'chago',
+        version: 1,
+        l: locked,
+        type: FeatureValueType.BOOLEAN,
+        value: true,
+      );
+      repo.notify(SSEResultState.features, [_pastry, chago()]);
+      await _pump();
+      track();
+      final changed = [pastry(value: 'durian'), chago(locked: true)];
+      repo.notify(SSEResultState.features, changed);
+      await _pump();
+      expect(events, ['changed [kwong-pastry, chago]']);
+      repo.notify(SSEResultState.features, changed);
+      await _pump();
+      expect(events, hasLength(1));
+    });
+
+    test('is not for a new context, but is after it', () async {
+      track();
+      repo.contextChanging();
+      repo.notify(SSEResultState.features, [pastry(value: 'durian')]);
+      await _pump();
+      expect(events, isEmpty);
+      repo.notify(SSEResultState.features, [pastry(value: 'tofu')]);
+      await _pump();
+      expect(events, ['changed [kwong-pastry]']);
+    });
+  });
 }

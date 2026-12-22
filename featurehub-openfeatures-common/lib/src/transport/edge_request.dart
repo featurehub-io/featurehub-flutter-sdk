@@ -43,13 +43,14 @@ Map<String, String> withoutProtocolHeaders(Map<String, String> headers) => {
 /// ([base]) and the query parameters it carried ([query]), in order, less
 /// any the SDK sends itself.
 class EdgeHost {
-  /// The host without its query string.
+  /// The host without its query string, or a `/` at its end.
   final String base;
 
   /// The host's own query parameters (decoded), sent before the SDK's.
   final List<MapEntry<String, String>> query;
 
-  EdgeHost._(this.base, this.query);
+  EdgeHost._(String base, this.query)
+    : base = base.replaceFirst(RegExp(r'/+$'), '');
 
   /// Splits [host].
   factory EdgeHost(String host) {
@@ -97,7 +98,7 @@ class EdgeHost {
               '${Uri.encodeQueryComponent(p.value)}',
         )
         .join('&');
-    return '$base${base.endsWith('/') ? '' : '/'}features/$apiKey?$encoded';
+    return '$base/features/$apiKey?$encoded';
   }
 }
 

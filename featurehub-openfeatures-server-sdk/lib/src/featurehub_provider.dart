@@ -604,12 +604,22 @@ class FeatureHubProvider
     );
   }
 
+  Future<void>? _initializing;
+
+  /// Connects, and waits for features. Called again while that is in
+  /// progress, it waits for the same connection rather than open another.
   @override
   Future<void> initializeProvider(
     EvaluationContext context, {
     String? domain,
   }) async {
     if (_shutDown) _failShutDown();
+    return _initializing ??= _initialize(
+      context,
+    ).whenComplete(() => _initializing = null);
+  }
+
+  Future<void> _initialize(EvaluationContext context) async {
     // check the context first, so nothing is started for an invalid one
     MappedContext? initialContext;
     if (!clientEvaluated) {
@@ -627,6 +637,8 @@ class FeatureHubProvider
 
     // a read-only provider that was not ready in time is still attached
     final retained = readOnly ? _connection : null;
+    // any other is replaced, along with what its stores follow
+    if (_connection case final earlier? when !readOnly) await _abandon(earlier);
     final connection =
         retained ??
         _connectionFactory?.call(this) ??
@@ -718,17 +730,21 @@ class FeatureHubProvider
         message,
         errorCode: fatal ? ErrorCode.PROVIDER_FATAL : ErrorCode.GENERAL,
       );
-      if (readOnly) {
-        // the stores are the only source: keep looking
+      if (fatal) {
+        await _abandon(connection);
+      } else {
+        // the features may still arrive
         await _lateReady?.cancel();
         if (!_shutDown) {
           _lateReady = connection.repository.readynessStream
-              .where((r) => r == Readyness.Ready)
+              .where((r) => r == Readyness.Ready || r == Readyness.Failed)
               .take(1)
-              .listen((_) => _becomeReady(connection));
+              .listen(
+                (r) => r == Readyness.Ready
+                    ? _becomeReady(connection)
+                    : _rejectedLate(connection),
+              );
         }
-      } else {
-        await _abandon(connection);
       }
       throw ProviderException(
         message,
@@ -751,9 +767,25 @@ class FeatureHubProvider
     throw ProviderException(message, code: ErrorCode.PROVIDER_FATAL);
   }
 
+  /// The source rejected the provider after initialization had timed out.
+  Future<void> _rejectedLate(FeatureHubConnection connection) async {
+    if (_shutDown) return;
+    _emit(
+      ProviderLifecycleEventType.PROVIDER_ERROR,
+      _rejected(connection),
+      errorCode: ErrorCode.PROVIDER_FATAL,
+    );
+    await _abandon(connection);
+  }
+
   /// Closes what an initialization that failed has opened.
   Future<void> _abandon(FeatureHubConnection connection) async {
     _connection = null;
+    _ready = false;
+    _lateReady?.cancel();
+    _lateReady = null;
+    _tracker?.cancel();
+    _tracker = null;
     try {
       await connection.close();
     } catch (e, s) {
@@ -866,6 +898,11 @@ class FeatureHubProvider
     final FeatureHubResolution<T> resolution;
 
     if (connection == null || !_ready) {
+      // passive polling: nothing else asks again for features that did not
+      // arrive in time
+      if (connection != null && _lateReady != null) {
+        _refreshIfStale(connection).ignore();
+      }
       resolution = connection?.repository.readyness == Readyness.Failed
           ? fatalResolution(defaultValue)
           : notReadyResolution(defaultValue);
@@ -907,12 +944,17 @@ class FeatureHubProvider
   /// most [waitForReady] from when the refresh started. The features held are
   /// then used, and the request carries on.
   Future<void> _refreshIfStale(FeatureHubConnection connection) {
-    final refresh = _refresh ??= connection.refreshIfStale().whenComplete(() {
-      _refresh = null;
-      _refreshing
-        ..stop()
-        ..reset();
-    });
+    final refresh = _refresh ??= Future.sync(connection.refreshIfStale)
+        .catchError((Object e, StackTrace s) {
+          // a transport of the application's own (the built-in ones log it)
+          _log.warning('${connection.sourceDescription} did not refresh', e, s);
+        })
+        .whenComplete(() {
+          _refresh = null;
+          _refreshing
+            ..stop()
+            ..reset();
+        });
     if (!_refreshing.isRunning) _refreshing.start();
     final left = waitForReady - _refreshing.elapsed;
     return left <= Duration.zero
