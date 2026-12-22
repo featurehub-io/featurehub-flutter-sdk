@@ -33,6 +33,11 @@ class FeatureStoreTarget {
   /// be this context's.
   final String? contextHeader;
 
+  /// True in read-only mode: the features come from a [SharedFeatureStore]
+  /// alone, which only reads. [host] is then null, and [apiKey] only names
+  /// the environment.
+  final bool readOnly;
+
   const FeatureStoreTarget({
     required this.repository,
     this.host,
@@ -40,6 +45,7 @@ class FeatureStoreTarget {
     this.featuresUrl,
     this.sendsContext = false,
     this.contextHeader,
+    this.readOnly = false,
   });
 
   /// A short, stable name for the context with [header] (an `x-featurehub`
@@ -113,3 +119,15 @@ abstract interface class FeatureStore {
   /// Stops following updates and releases any resources.
   Future<void> close();
 }
+
+/// A [FeatureStore] whose copy of an environment's features is shared between
+/// processes (such as one in Redis), so that a process can run from it alone,
+/// with no FeatureHub connection.
+///
+/// Attached with [FeatureStoreTarget.readOnly], it MUST only read: at the
+/// start and then at its refresh interval (5 seconds unless configured). It
+/// never writes, does not follow the repository's updates, and keeps trying
+/// if the features cannot be read; features already loaded are kept. As the
+/// only source of features, it gives them to the repository with `replace`
+/// true (see [ClientFeatureRepository.notify]).
+abstract interface class SharedFeatureStore implements FeatureStore {}

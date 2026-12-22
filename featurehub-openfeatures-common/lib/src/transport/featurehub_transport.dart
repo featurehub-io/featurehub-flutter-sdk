@@ -1,5 +1,6 @@
 import 'dart:convert';
 
+import 'package:featurehub_client_api/api.dart' show SSEResultState;
 import 'package:dio/dio.dart';
 import 'package:featurehub_sse_client/featurehub_sse_client.dart'
     show ReconnectPolicy;
@@ -160,6 +161,17 @@ Object? decodeFeatureHubEventData(String? data) {
     return data;
   }
 }
+
+/// False if [data] (see [decodeFeatureHubEventData]) is not what an event of
+/// type [state] carries, so its change is lost: `features` that are not a
+/// list, or a `feature` or `delete_feature` that is not an object. The data of
+/// other events does not matter.
+bool featureHubEventIsReadable(SSEResultState state, Object? data) =>
+    switch (state) {
+      SSEResultState.features => data is List,
+      SSEResultState.feature || SSEResultState.deleteFeature => data is Map,
+      _ => true,
+    };
 
 /// Creates a transport for a connection (see [FeatureHubTransport]).
 typedef FeatureHubTransportFactory =

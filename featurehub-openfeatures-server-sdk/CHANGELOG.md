@@ -39,9 +39,18 @@
 - A `catchAndReleaseMode` option (and `release()`), which can be set when the
   provider is created.
 - A `stores` option for feature stores, attached before connecting.
+- `FeatureHubProvider.readOnly`: features from a store that processes share
+  (a `SharedFeatureStore`, such as Redis), with no FeatureHub connection.
 - An `interceptors` option for value interceptors, e.g. local YAML overrides.
 - A failed initialization starts nothing for an invalid context, and closes the
   stores when FeatureHub does not become ready.
+- Initialization reports an error, and closes the transport and stores, when a
+  transport of your own throws as it starts, or the provider is shut down
+  meanwhile.
+- `waitForReady` covers starting too, so a server that accepts a request and
+  never answers cannot hang initialization; and with `passivePolling` a
+  resolution waits no longer than that for a refresh, then uses the features
+  held.
 - `FeatureSnapshotStore`, a feature store that serves the provider's features
   to your own server's clients (`featureSnapshot`, `etagFor`): evaluated for
   each request's context, without value interceptors, or with no context, as
@@ -49,7 +58,7 @@
   empty context; with `includeStrategies: true` as delivered, strategies
   included, for clients that evaluate locally). Each snapshot's sha covers its
   features, its form and its context, and its ETag is that sha in quotes. It
-  refuses to attach to a server-evaluated key. The example serves `GET /features` from one.
+  refuses to attach to a server-evaluated key, or a source with `sendContext`. The example serves `GET /features` from one.
 - `featuresSha`, the SHA of features' ids and versions that every FeatureHub
   SDK computes (the Redis store's), and `snapshotSha`.
 - A `featuresUrl` option, instead of a host and API key: the provider polls

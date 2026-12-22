@@ -2,6 +2,8 @@ import 'dart:convert';
 
 import 'package:featurehub_client_api/api.dart';
 
+import 'feature_decoding.dart';
+
 /// The features your own server serves its clients (feature-snapshot-protocol
 /// encoding.feature_snapshot), with their sha: built by the server SDK's
 /// snapshot store, and read by the snapshot client (the transport for a
@@ -60,7 +62,7 @@ class FeatureSnapshot {
         for (final f in data)
           f is FeatureState
               ? f
-              : FeatureState.fromJson(Map<String, dynamic>.from(f as Map)),
+              : decodeFeatureState(Map<String, dynamic>.from(f as Map)),
       ];
     } catch (e) {
       if (e is FormatException) rethrow;

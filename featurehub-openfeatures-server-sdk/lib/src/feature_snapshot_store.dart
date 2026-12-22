@@ -80,12 +80,14 @@ class FeatureSnapshotStore implements FeatureStore {
 
   @override
   Future<void> attach(FeatureStoreTarget target) async {
-    if (target.apiKey != null && !target.clientEvaluated) {
+    if (target.sendsContext ||
+        (target.apiKey != null && !target.clientEvaluated)) {
       _log.severe(
-        'FeatureSnapshotStore: refusing to attach to a server-evaluated API '
-        'key: FeatureHub evaluates those features for this server\'s own '
-        'context, so every client would get its values. Use a '
-        'client-evaluated key (one containing *).',
+        'FeatureSnapshotStore: refusing to attach to a source that is sent '
+        'the context (a server-evaluated API key, or sendContext): its '
+        'features are evaluated for this server\'s own context, so every '
+        'client would get its values. Use a client-evaluated key (one '
+        'containing *), or a source with sendContext false.',
       );
       return;
     }

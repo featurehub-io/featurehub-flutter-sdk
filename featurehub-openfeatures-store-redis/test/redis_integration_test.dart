@@ -6,15 +6,59 @@
 @TestOn('vm')
 library;
 
+import 'dart:async';
 import 'dart:io';
 import 'dart:math';
 
 import 'package:featurehub_client_api/api.dart';
 import 'package:featurehub_openfeatures_common/featurehub_openfeatures_common.dart';
 import 'package:featurehub_openfeatures_store_redis/featurehub_openfeatures_store_redis.dart';
+import 'package:featurehub_openfeatures_server_sdk/featurehub_openfeatures_server_sdk.dart'
+    show FeatureHubProvider;
+import 'package:openfeature_dart_server_sdk/evaluation_context.dart';
+import 'package:openfeature_dart_server_sdk/feature_provider.dart'
+    show ProviderException;
+import 'package:redis/redis.dart' show RedisConnection;
 import 'package:test/test.dart';
 
 final _server = Platform.environment['FEATUREHUB_TEST_REDIS'];
+
+/// Passes connections on to Redis, so that Redis can seem to fail and return.
+class _Proxy {
+  final int port;
+  final String _host;
+  final int _to;
+  ServerSocket? _server;
+  final _sockets = <Socket>[];
+
+  _Proxy(this.port, this._host, this._to);
+
+  /// A port nothing is listening on.
+  static Future<int> freePort() async {
+    final server = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+    final port = server.port;
+    await server.close();
+    return port;
+  }
+
+  Future<void> start() async {
+    _server = await ServerSocket.bind(InternetAddress.loopbackIPv4, port);
+    _server!.listen((client) async {
+      final redis = await Socket.connect(_host, _to);
+      _sockets.addAll([client, redis]);
+      client.listen(redis.add, onError: (_) {}, onDone: redis.destroy);
+      redis.listen(client.add, onError: (_) {}, onDone: client.destroy);
+    });
+  }
+
+  Future<void> stop() async {
+    await _server?.close();
+    for (final socket in _sockets) {
+      socket.destroy();
+    }
+    _sockets.clear();
+  }
+}
 
 FeatureState _feature(String id, int version, String value) => FeatureState(
   id: id,
@@ -119,6 +163,127 @@ void main() {
         for (final repo in [repoA, repoB, repoC]) {
           repo.shutdown();
         }
+      });
+
+      group('read-only', () {
+        const interval = Duration(milliseconds: 50);
+        late String apiKey;
+        late ClientFeatureRepository writerRepo;
+        late RedisFeatureStore writer;
+
+        Future<void> until(FutureOr<bool> Function() condition) async {
+          final deadline = DateTime.now().add(const Duration(seconds: 10));
+          while (!await condition()) {
+            if (DateTime.now().isAfter(deadline)) fail('timed out waiting');
+            await Future<void>.delayed(const Duration(milliseconds: 20));
+          }
+        }
+
+        setUp(() async {
+          apiKey = 'default/$environment/key*secret';
+          writerRepo = ClientFeatureRepository();
+          writer = await RedisFeatureStore.connect(host: host, port: port);
+          await writer.attach(
+            FeatureStoreTarget(
+              repository: writerRepo,
+              host: 'http://edge',
+              apiKey: apiKey,
+            ),
+          );
+        });
+
+        tearDown(() async {
+          await writer.close();
+          writerRepo.shutdown();
+        });
+
+        test('needs a user allowed only GET and MGET', () async {
+          final admin = await RedisConnection().connect(host, port);
+          final user = 'fiona-$environment';
+          await admin.send_object([
+            'ACL', 'SETUSER', user, 'on', '>chago', '~*', //
+            '-@all', '+get', '+mget', '+auth', '+select',
+          ]);
+          final provider = FeatureHubProvider.readOnly(
+            apiKey: apiKey,
+            environment: const {},
+            store: RedisFeatureStore.lazy(
+              'redis://$user:chago@$host:$port/0',
+              refreshInterval: interval,
+            ),
+          );
+          writerRepo.notify(SSEResultState.features, [
+            _feature('ling', 1, 'mango'),
+          ]);
+          final key = 'featurehub_$environment';
+          await until(() async => await admin.get(key) != null);
+          final before = await admin.get(key);
+
+          await provider.initializeProvider(
+            const EvaluationContext(attributes: {}),
+          );
+          Future<String> flag() async =>
+              (await provider.getStringFlag('key-ling', 'none')).value;
+          expect(await flag(), 'mango');
+
+          provider.repository!.notify(
+            SSEResultState.feature,
+            _feature('orm', 1, 'local'),
+          );
+          await Future<void>.delayed(interval * 3);
+          expect(await admin.get(key), before);
+
+          writerRepo.notify(
+            SSEResultState.feature,
+            _feature('ling', 2, 'durian'),
+          );
+          await until(() async => await flag() == 'durian');
+          await provider.shutdownProvider();
+          await admin.send_object(['ACL', 'DELUSER', user]);
+          await admin.get_connection().close();
+        });
+
+        test('becomes ready when Redis can be reached, and survives losing '
+            'it', () async {
+          final proxy = _Proxy(await _Proxy.freePort(), host, port);
+          final provider = FeatureHubProvider.readOnly(
+            apiKey: apiKey,
+            environment: const {},
+            waitForReady: const Duration(milliseconds: 100),
+            store: RedisFeatureStore.lazy(
+              'redis://127.0.0.1:${proxy.port}',
+              refreshInterval: interval,
+            ),
+          );
+          Future<String> flag() async =>
+              (await provider.getStringFlag('key-ling', 'none')).value;
+          await expectLater(
+            provider.initializeProvider(
+              const EvaluationContext(attributes: {}),
+            ),
+            throwsA(isA<ProviderException>()),
+          );
+          writerRepo.notify(SSEResultState.features, [
+            _feature('ling', 1, 'mango'),
+          ]);
+          expect(await flag(), 'none');
+
+          await proxy.start();
+          await until(() async => await flag() == 'mango');
+
+          await proxy.stop();
+          writerRepo.notify(
+            SSEResultState.feature,
+            _feature('ling', 2, 'durian'),
+          );
+          await Future<void>.delayed(interval * 3);
+          expect(await flag(), 'mango');
+          await proxy.start();
+          await until(() async => await flag() == 'durian');
+
+          await provider.shutdownProvider();
+          await proxy.stop();
+        });
       });
     },
     skip: _server == null

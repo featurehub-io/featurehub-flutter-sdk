@@ -105,7 +105,9 @@ class LocalSessionStore implements FeatureStore {
       if (decoded is! Map) return null;
       return {
         for (final entry in decoded.entries)
-          '${entry.key}': FeatureState.fromJson(entry.value),
+          '${entry.key}': decodeFeatureState(
+            Map<String, dynamic>.from(entry.value as Map),
+          ),
       };
     } catch (e) {
       // unreadable or malformed data: start without it

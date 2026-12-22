@@ -33,6 +33,13 @@
 - An `interceptors` option for value interceptors, e.g. local YAML overrides.
 - A failed initialization starts nothing for an invalid context, and closes the
   stores when FeatureHub does not become ready.
+- Initialization reports an error, and closes the transport and stores, when a
+  transport of your own throws as it starts, or the provider is shut down
+  meanwhile.
+- `waitForReady` covers starting too, so a server that accepts a request and
+  never answers cannot hang initialization.
+- When a context change times out and its features arrive later, the provider
+  reports `configurationChanged` for every flag.
 - A `featuresUrl` option, instead of `host` and `apiKey`: the provider polls
   (or passively refreshes) the features from your own server's API, which by
   default evaluates them for the context sent as query parameters

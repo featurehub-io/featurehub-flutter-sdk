@@ -293,13 +293,7 @@ final class FeatureHubProvider
   @override
   Future<void> initialize(EvaluationContext context, {String? domain}) async {
     if (_shutDown) {
-      _emit(
-        ProviderEventType.error,
-        message:
-            'This FeatureHub provider has been shut down, and its stores and '
-            'interceptors closed: create a new one.',
-        errorCode: ErrorCode.providerFatal,
-      );
+      _emitShutDown();
       return;
     }
     // check the context first, so nothing is started for an invalid one
@@ -342,6 +336,7 @@ final class FeatureHubProvider
     }
     // stores first, so the features they hold are available straight away
     for (final store in stores) {
+      if (_shutDown) break;
       try {
         await store.attach(
           fh.FeatureStoreTarget(
@@ -358,8 +353,33 @@ final class FeatureHubProvider
       }
     }
 
-    await connection.start(context: initialContext);
-    final readiness = await connection.waitForReady(waitForReady);
+    var readiness = fh.Readyness.NotReady;
+    if (!_shutDown) {
+      try {
+        readiness = await connection.startAndWait(
+          waitForReady,
+          context: initialContext,
+        );
+      } catch (e, s) {
+        // a transport of the application's own (the built-in ones retry)
+        if (!_shutDown) {
+          _log.warning('${connection.sourceDescription} did not start', e, s);
+          _emit(
+            ProviderEventType.error,
+            message: '${connection.sourceDescription} did not start: $e',
+            errorCode: ErrorCode.general,
+          );
+          await _abandon(connection);
+          return;
+        }
+      }
+    }
+    if (_shutDown) {
+      // shut down meanwhile: what was attached or started since is closed
+      await _abandon(connection);
+      _emitShutDown();
+      return;
+    }
 
     // Stale with the source stopped for good: it stopped with the first
     // features (READY, then STALE). Stale only because a context change is in
@@ -376,9 +396,7 @@ final class FeatureHubProvider
                   '$waitForReady.',
         errorCode: fatal ? ErrorCode.providerFatal : ErrorCode.general,
       );
-      await connection.close();
-      _connection = null;
-      await _closeStores();
+      await _abandon(connection);
       return;
     }
 
@@ -394,6 +412,25 @@ final class FeatureHubProvider
           _emit(ProviderEventType.configurationChanged, flagsChanged: keys),
     );
     _emit(ProviderEventType.ready);
+  }
+
+  void _emitShutDown() => _emit(
+    ProviderEventType.error,
+    message:
+        'This FeatureHub provider has been shut down, and its stores and '
+        'interceptors closed: create a new one.',
+    errorCode: ErrorCode.providerFatal,
+  );
+
+  /// Closes what an initialization that failed has opened.
+  Future<void> _abandon(fh.FeatureHubConnection connection) async {
+    _connection = null;
+    try {
+      await connection.close();
+    } catch (e, s) {
+      _log.warning('${connection.sourceDescription} failed to close', e, s);
+    }
+    await _closeStores();
   }
 
   @override
@@ -429,9 +466,12 @@ final class FeatureHubProvider
     }
 
     _emit(ProviderEventType.reconciling);
+    _tracker?.contextLate = false;
     // if the source fails for good meanwhile, the provider goes stale and
     // the last features serve only the context they belong to
     await connection.setContext(mapped, waitForReady);
+    // the features may still arrive: the application must then be told
+    _tracker?.contextLate = connection.contextChangePending;
     _emit(ProviderEventType.contextChanged);
   }
 

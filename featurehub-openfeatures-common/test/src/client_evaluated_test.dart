@@ -48,6 +48,50 @@ FeatureState _colour() => FeatureState(
 );
 
 void main() {
+  test('a holder hears when only its strategies change its value', () async {
+    final repo = ClientFeatureRepository();
+    FeatureState pastry(int version, [String? country]) => FeatureState(
+      id: 'fv-pastry',
+      key: 'kwong-pastry',
+      version: version,
+      type: FeatureValueType.BOOLEAN,
+      value: false,
+      strategies: [
+        if (country != null)
+          FeatureRolloutStrategy(
+            id: 'fans',
+            value: true,
+            attributes: [
+              _attr('country', RolloutStrategyAttributeConditional.EQUALS, [
+                country,
+              ]),
+            ],
+          ),
+      ],
+    );
+    repo.clientContext.attr('country', 'thailand');
+    repo.notify(SSEResultState.features, [pastry(1)]);
+    final values = <bool?>[];
+    final sub = repo
+        .feature('kwong-pastry')
+        .featureUpdateStream
+        .listen((h) => values.add(h.booleanValue));
+    await pumpEventQueue();
+    expect(values, [false]);
+
+    repo.notify(SSEResultState.feature, pastry(2, 'thailand'));
+    await pumpEventQueue();
+    expect(values, [false, true]);
+
+    // a strategy for someone else, as before for this context
+    repo.notify(SSEResultState.feature, pastry(3));
+    repo.notify(SSEResultState.feature, pastry(4, 'new_zealand'));
+    await pumpEventQueue();
+    expect(values, [false, true, false]);
+    await sub.cancel();
+    repo.shutdown();
+  });
+
   group('repository evaluation', () {
     late ClientFeatureRepository repo;
 

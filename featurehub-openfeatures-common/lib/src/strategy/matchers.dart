@@ -121,36 +121,48 @@ class StringMatcher implements StrategyMatcher {
       _stringValues(attr.values);
 }
 
-final _dateOnly = RegExp(r'^(\d{4})-(\d{2})-(\d{2})$');
-
 /// The only date-time strings accepted (rollout-strategies.yaml
 /// matchers.iso_date_time), matched case-insensitively after trimming.
 final _isoDateTimePattern = RegExp(
-  r'^\d{4}-\d{2}-\d{2}(T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:?\d{2})?)?$',
+  r'^(\d{4})-(\d{2})-(\d{2})'
+  r'(?:T(\d{2}):(\d{2})(?::(\d{2})(?:\.(\d+))?)?(?:Z|([+-])(\d{2}):?(\d{2}))?)?$',
   caseSensitive: false,
 );
-final _hasOffset = RegExp(r'(Z|[+-]\d{2}:?\d{2})$', caseSensitive: false);
 
 /// A date or date-time as an instant in UTC: a [DateTime] as it is, or a
 /// string that is ISO-8601 in the accepted form. A date alone is midnight
 /// UTC, and a date-time without an offset is UTC, never local time. Null for
-/// anything else (a number, `15/06/2020`, `2020-06-15 10:00:00`).
+/// anything else (a number, `15/06/2020`, `2020-06-15 10:00:00`), and for one
+/// that is not real: `2020-02-30`, `24:00` or an offset of `+99:99` is never
+/// rolled over to another date.
 DateTime? parseIsoDateTime(Object value) {
   if (value is DateTime) return value.toUtc();
   if (value is! String) return null;
-  final text = value.trim().toUpperCase();
-  if (!_isoDateTimePattern.hasMatch(text)) return null;
-  final dateOnly = _dateOnly.firstMatch(text);
-  if (dateOnly != null) {
-    return DateTime.utc(
-      int.parse(dateOnly.group(1)!),
-      int.parse(dateOnly.group(2)!),
-      int.parse(dateOnly.group(3)!),
-    );
-  }
-  return DateTime.tryParse(
-    _hasOffset.hasMatch(text) ? text : '${text}Z',
-  )?.toUtc();
+  final parts = _isoDateTimePattern.firstMatch(value.trim());
+  if (parts == null) return null;
+  int part(int group) => int.parse(parts.group(group) ?? '0');
+
+  final (month, day) = (part(2), part(3));
+  final (hour, minute, second) = (part(4), part(5), part(6));
+  final (offsetHours, offsetMinutes) = (part(9), part(10));
+  if (hour > 23 || minute > 59 || second > 59) return null;
+  if (offsetHours > 23 || offsetMinutes > 59) return null;
+  // digits after the sixth are below a microsecond
+  final fraction = (parts.group(7) ?? '').padRight(6, '0').substring(0, 6);
+  final local = DateTime.utc(
+    part(1),
+    month,
+    day,
+    hour,
+    minute,
+    second,
+    0,
+    int.parse(fraction),
+  );
+  // a month or day that does not exist has been rolled over
+  if (local.month != month || local.day != day) return null;
+  final offset = Duration(hours: offsetHours, minutes: offsetMinutes);
+  return parts.group(8) == '-' ? local.add(offset) : local.subtract(offset);
 }
 
 /// [utc] truncated to the whole second.

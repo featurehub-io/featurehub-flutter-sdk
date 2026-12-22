@@ -227,6 +227,35 @@ void main() {
     );
   });
 
+  test('a strategy type this SDK does not know does not lose the '
+      'features', () async {
+    final pastry = _feature('p', 1, key: 'kwong-pastry', value: 'mango');
+    storage.setItem(
+      _storageKey,
+      jsonEncode({
+        'p': {
+          ...pastry.toJson(),
+          'strategies': [
+            {
+              'id': 's',
+              'value': 'durian',
+              'attributes': [
+                {
+                  'conditional': 'EQUALS',
+                  'type': 'COLOUR',
+                  'fieldName': 'shop',
+                  'values': ['omu&co'],
+                },
+              ],
+            },
+          ],
+        },
+      }),
+    );
+    await store.attach(target());
+    expect(repo.evaluate('kwong-pastry').value, 'mango');
+  });
+
   group('browser storage', () {
     for (final (name, storage, make) in [
       ('sessionStorage', web.window.sessionStorage, () => LocalSessionStore()),

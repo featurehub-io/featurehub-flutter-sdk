@@ -7,6 +7,7 @@ import 'dart:async';
 import 'package:featurehub_client_api/api.dart';
 import 'package:featurehub_openfeatures_common/featurehub.dart';
 import 'package:featurehub_sse_client/featurehub_sse_client.dart';
+import 'package:logging/logging.dart';
 import 'package:mocktail/mocktail.dart';
 import 'package:rxdart/rxdart.dart';
 import 'package:test/test.dart';
@@ -52,6 +53,33 @@ void main() {
     rep = _MockRepository();
 
     SseClientTest('', '', rep, es);
+  });
+
+  test('the API key is never logged', () async {
+    final level = Logger.root.level;
+    Logger.root.level = Level.ALL;
+    final logged = <String>[];
+    final sub = Logger.root.onRecord.listen((r) => logged.add(r.message));
+    final source = PublishSubject<Event>();
+    const apiKey = 'default/env-1/lingling*orm';
+    final listener = SseClientTest('http://localhost', apiKey, rep, source);
+    await pumpEventQueue();
+    source.addError(
+      'no route to http://localhost/features/$apiKey?contextSha=0',
+    );
+    await pumpEventQueue();
+
+    expect(
+      logged,
+      containsAll([
+        startsWith('Connecting to http://localhost/features/<API key>?'),
+        startsWith('error no route to http://localhost/features/<API key>?'),
+      ]),
+    );
+    expect(logged.join(), isNot(contains('lingling')));
+    listener.close();
+    await sub.cancel();
+    Logger.root.level = level;
   });
 
   test('A proper message is delivered to the repository', () {

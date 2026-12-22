@@ -52,6 +52,10 @@ final _log = Logger('featurehub_openfeature_server');
 /// context, as for a server-evaluated key. With none of these the features
 /// come from the [stores] alone.
 ///
+/// [FeatureHubProvider.readOnly] gets the features of an environment from a
+/// store that processes share, such as Redis, without connecting to
+/// FeatureHub.
+///
 /// The OpenFeature `targetingKey` is FeatureHub's `userkey`; see
 /// [mapEvaluationContext] for how other attributes are mapped.
 class FeatureHubProvider
@@ -139,6 +143,9 @@ class FeatureHubProvider
   /// cannot be initialized again.
   final List<ValueInterceptor> interceptors;
 
+  /// True in read-only mode: see [FeatureHubProvider.readOnly].
+  final bool readOnly;
+
   /// True once [shutdownProvider] has closed the stores and interceptors:
   /// the provider cannot be initialized again.
   bool _shutDown = false;
@@ -152,8 +159,15 @@ class FeatureHubProvider
     sync: true,
   );
   FeatureHubConnection? _connection;
+
+  /// Read-only mode: waits for features after initialization timed out.
+  StreamSubscription<Readyness>? _lateReady;
   ProviderStateTracker? _tracker;
   bool _ready = false;
+
+  /// The passive refresh in progress, if any, and for how long.
+  Future<void>? _refresh;
+  final _refreshing = Stopwatch();
 
   /// Serialises server-evaluated resolutions, so the provider has one active
   /// context at a time (see the class documentation).
@@ -405,6 +419,91 @@ class FeatureHubProvider
     );
   }
 
+  /// Creates a read-only provider: its features come from [store], which
+  /// processes share (such as `RedisFeatureStore`), and it never connects to
+  /// FeatureHub or writes to the store.
+  ///
+  /// Something else must keep the store up to date: at least one process
+  /// with a FeatureHub connection and the same store (not read-only), for the
+  /// same environment and with the same prefix. It can use any FeatureHub
+  /// SDK.
+  ///
+  /// [apiKey] must be client-evaluated (contain `*`). It only names the
+  /// environment, and is sent nowhere. If it is not given it is read from
+  /// `FEATUREHUB_CLIENT_API_KEY`; no other setting is read from the
+  /// environment, so `FEATUREHUB_EDGE_URL` makes no difference.
+  ///
+  /// The store is read at the start and then at its refresh interval, 5
+  /// seconds in this mode unless it is configured with another. If there are
+  /// no features within [waitForReady], initialization fails, but the store
+  /// is still read: the provider becomes ready (`PROVIDER_READY`) when they
+  /// appear. Once ready it keeps the features it has if the store fails or
+  /// loses them.
+  ///
+  /// [stores] are others to use with it, such as a local YAML file. They are
+  /// attached first, and features from [store] replace theirs.
+  ///
+  /// Throws an [ArgumentError] without an API key, or with a server-evaluated
+  /// one. [environment] replaces the process environment (for tests).
+  factory FeatureHubProvider.readOnly({
+    String? apiKey,
+    required SharedFeatureStore store,
+    List<FeatureStore> stores = const [],
+    List<ValueInterceptor> interceptors = const [],
+    Duration waitForReady = const Duration(seconds: 10),
+    Map<String, String>? environment,
+  }) {
+    final env = FeatureHubEnvironment(environment ?? Platform.environment);
+    final key = _nonEmpty(apiKey) ?? env[clientApiKeyVariable];
+    if (key == null) {
+      throw ArgumentError(
+        'A read-only FeatureHubProvider requires an apiKey, or '
+            '$clientApiKeyVariable to be set: it names the environment',
+        'apiKey',
+      );
+    }
+    if (!isClientEvaluatedKeys([key])) {
+      throw ArgumentError(
+        'A read-only FeatureHubProvider requires a client-evaluated apiKey '
+            '(one containing *): features evaluated for one context cannot be '
+            'shared',
+        'apiKey',
+      );
+    }
+    final environmentId = environmentIdFromApiKey(key);
+    if (environmentId.isEmpty ||
+        environmentId == environmentIdFromApiKey(null)) {
+      throw ArgumentError(
+        'A read-only FeatureHubProvider requires an apiKey that names its '
+            'environment (portfolio/environment/key, or environment/key)',
+        'apiKey',
+      );
+    }
+    return FeatureHubProvider._(
+      host: null,
+      apiKey: key,
+      featuresUrl: null,
+      sendContext: false,
+      headers: const {},
+      dio: null,
+      httpClient: null,
+      transportFactory: null,
+      // unused, as there is no connection
+      mode: FeatureHubUpdateMode.streaming,
+      pollInterval: null,
+      waitForReady: waitForReady,
+      reconnectPolicy: defaultReconnectPolicy,
+      connectTimeout: null,
+      requestTimeout: null,
+      readTimeout: null,
+      catchAndReleaseMode: false,
+      stores: [...stores, store],
+      interceptors: interceptors,
+      connectionFactory: null,
+      readOnly: true,
+    );
+  }
+
   FeatureHubProvider._({
     required this.host,
     required this.apiKey,
@@ -425,6 +524,7 @@ class FeatureHubProvider
     required this.stores,
     required this.interceptors,
     required this._connectionFactory,
+    this.readOnly = false,
   }) : clientEvaluated = apiKey != null
            ? isClientEvaluatedKeys([apiKey])
            : featuresUrl != null || transportFactory != null
@@ -509,17 +609,7 @@ class FeatureHubProvider
     EvaluationContext context, {
     String? domain,
   }) async {
-    if (_shutDown) {
-      const message =
-          'This FeatureHub provider has been shut down, and its stores and '
-          'interceptors closed: create a new one.';
-      _emit(
-        ProviderLifecycleEventType.PROVIDER_ERROR,
-        message,
-        errorCode: ErrorCode.PROVIDER_FATAL,
-      );
-      throw ProviderException(message, code: ErrorCode.PROVIDER_FATAL);
-    }
+    if (_shutDown) _failShutDown();
     // check the context first, so nothing is started for an invalid one
     MappedContext? initialContext;
     if (!clientEvaluated) {
@@ -535,7 +625,10 @@ class FeatureHubProvider
       }
     }
 
+    // a read-only provider that was not ready in time is still attached
+    final retained = readOnly ? _connection : null;
     final connection =
+        retained ??
         _connectionFactory?.call(this) ??
         FeatureHubConnection(
           host: host,
@@ -554,29 +647,60 @@ class FeatureHubProvider
           requestTimeout: requestTimeout,
           readTimeout: readTimeout,
         );
-    _connection = connection;
-    connection.repository.catchAndReleaseMode = _catchAndReleaseMode;
-    for (final interceptor in interceptors) {
-      connection.repository.addValueInterceptor(interceptor);
-    }
-    // stores first, so the features they hold are available straight away
-    for (final store in stores) {
-      try {
-        await store.attach(
-          FeatureStoreTarget(
-            repository: connection.repository,
-            host: host,
-            apiKey: apiKey,
-            featuresUrl: featuresUrl,
-          ),
-        );
-      } catch (e, s) {
-        _log.warning('A FeatureHub store failed to attach', e, s);
+    if (retained == null) {
+      _connection = connection;
+      connection.repository.catchAndReleaseMode = _catchAndReleaseMode;
+      for (final interceptor in interceptors) {
+        connection.repository.addValueInterceptor(interceptor);
+      }
+      // stores first, so the features they hold are available straight away
+      for (final store in stores) {
+        if (_shutDown) break;
+        try {
+          await store.attach(
+            FeatureStoreTarget(
+              repository: connection.repository,
+              host: host,
+              apiKey: apiKey,
+              featuresUrl: featuresUrl,
+              sendsContext: !clientEvaluated,
+              contextHeader: initialContext?.header,
+              readOnly: readOnly,
+            ),
+          );
+        } catch (e, s) {
+          _log.warning('A FeatureHub store failed to attach', e, s);
+        }
       }
     }
 
-    await connection.start(context: initialContext);
-    final readiness = await connection.waitForReady(waitForReady);
+    var readiness = Readyness.NotReady;
+    if (!_shutDown) {
+      try {
+        readiness = await connection.startAndWait(
+          waitForReady,
+          context: initialContext,
+        );
+      } catch (e, s) {
+        // a transport of the application's own (the built-in ones retry)
+        if (!_shutDown) {
+          _log.warning('${connection.sourceDescription} did not start', e, s);
+          final message = '${connection.sourceDescription} did not start: $e';
+          _emit(
+            ProviderLifecycleEventType.PROVIDER_ERROR,
+            message,
+            errorCode: ErrorCode.GENERAL,
+          );
+          await _abandon(connection);
+          throw ProviderException(message, code: ErrorCode.GENERAL);
+        }
+      }
+    }
+    if (_shutDown) {
+      // shut down meanwhile: what was attached or started since is closed
+      await _abandon(connection);
+      _failShutDown();
+    }
 
     // Stale with the source stopped for good: it stopped with the first
     // features (READY, then STALE). Stale only because a context change is in
@@ -594,15 +718,55 @@ class FeatureHubProvider
         message,
         errorCode: fatal ? ErrorCode.PROVIDER_FATAL : ErrorCode.GENERAL,
       );
-      await connection.close();
-      _connection = null;
-      await _closeStores();
+      if (readOnly) {
+        // the stores are the only source: keep looking
+        await _lateReady?.cancel();
+        if (!_shutDown) {
+          _lateReady = connection.repository.readynessStream
+              .where((r) => r == Readyness.Ready)
+              .take(1)
+              .listen((_) => _becomeReady(connection));
+        }
+      } else {
+        await _abandon(connection);
+      }
       throw ProviderException(
         message,
         code: fatal ? ErrorCode.PROVIDER_FATAL : ErrorCode.GENERAL,
       );
     }
 
+    _becomeReady(connection);
+  }
+
+  Never _failShutDown() {
+    const message =
+        'This FeatureHub provider has been shut down, and its stores and '
+        'interceptors closed: create a new one.';
+    _emit(
+      ProviderLifecycleEventType.PROVIDER_ERROR,
+      message,
+      errorCode: ErrorCode.PROVIDER_FATAL,
+    );
+    throw ProviderException(message, code: ErrorCode.PROVIDER_FATAL);
+  }
+
+  /// Closes what an initialization that failed has opened.
+  Future<void> _abandon(FeatureHubConnection connection) async {
+    _connection = null;
+    try {
+      await connection.close();
+    } catch (e, s) {
+      _log.warning('${connection.sourceDescription} failed to close', e, s);
+    }
+    await _closeStores();
+  }
+
+  void _becomeReady(FeatureHubConnection connection) {
+    if (_shutDown) return;
+    _lateReady?.cancel();
+    _lateReady = null;
+    _tracker?.cancel();
     _ready = true;
     _emit(ProviderLifecycleEventType.PROVIDER_READY, 'FeatureHub is ready');
 
@@ -644,6 +808,8 @@ class FeatureHubProvider
   Future<void> shutdownProvider() async {
     _shutDown = true;
     _ready = false;
+    await _lateReady?.cancel();
+    _lateReady = null;
     await _tracker?.cancel();
     _tracker = null;
     final connection = _connection;
@@ -706,7 +872,7 @@ class FeatureHubProvider
     } else {
       try {
         final mapped = mapEvaluationContext(context);
-        await connection.refreshIfStale();
+        await _refreshIfStale(connection);
         final evaluation = clientEvaluated
             ? connection.repository.evaluate(
                 flagKey,
@@ -737,6 +903,23 @@ class FeatureHubProvider
     return _result(flagKey, resolution);
   }
 
+  /// Passive polling: refreshes features that are out of date, waiting for at
+  /// most [waitForReady] from when the refresh started. The features held are
+  /// then used, and the request carries on.
+  Future<void> _refreshIfStale(FeatureHubConnection connection) {
+    final refresh = _refresh ??= connection.refreshIfStale().whenComplete(() {
+      _refresh = null;
+      _refreshing
+        ..stop()
+        ..reset();
+    });
+    if (!_refreshing.isRunning) _refreshing.start();
+    final left = waitForReady - _refreshing.elapsed;
+    return left <= Duration.zero
+        ? Future.value()
+        : refresh.timeout(left, onTimeout: () {});
+  }
+
   /// Server-evaluated keys: switches the provider's one context if needed,
   /// waits for its features and reads the feature, serialised with every
   /// other server-evaluated resolution. A [_ContextNotReady] if the
@@ -750,7 +933,7 @@ class FeatureHubProvider
     final run = _lock.then<Object>((_) async {
       // once the source has stopped for good, nothing is fetched: the last
       // features serve only the context they belong to
-      await connection.setContext(context, waitForReady);
+      await connection.setContext(context, waitForReady, askAgain: false);
       if (connection.contextChangePending) return _ContextNotReady.pending;
       if (connection.contextUnavailable) return _ContextNotReady.unavailable;
       return connection.repository.evaluate(flagKey);

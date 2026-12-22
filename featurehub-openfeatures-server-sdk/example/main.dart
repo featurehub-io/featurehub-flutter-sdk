@@ -338,7 +338,7 @@ Future<void> main() async {
   // the OpenFeature SDK prints all log records (and sets the root level to
   // ALL) when the API is first created; show INFO and above
   final api = OpenFeatureAPI();
-  Logger.root.level = Level.FINE;
+  Logger.root.level = Level.INFO;
 
   // the provider reads FEATUREHUB_EDGE_URL, FEATUREHUB_CLIENT_API_KEY (or
   // FEATUREHUB_SERVER_API_KEY), FEATUREHUB_CONNECT_TYPE and

@@ -298,10 +298,10 @@ A transport implements four methods:
 
 | Method | What it must do |
 |---|---|
-| `start()` | Start fetching. Initialization waits, up to `waitForReady`, for the first full set of features. |
-| `contextChanged()` | If `sendsContext`, fetch the features for the new context and notify them as a full set; the provider waits for that. Otherwise do nothing. |
+| `start()` | Start fetching. Initialization waits, up to `waitForReady`, for the first full set of features. If this throws, initialization fails (`GENERAL`) and the transport is closed. |
+| `contextChanged()` | If `sendsContext`, fetch the features for the new context and notify them as a full set; the provider waits for that. If this throws, it is called again when the application asks for that context again. Otherwise do nothing. |
 | `refreshIfStale()` | Passive mode: fetch if the features are older than `pollInterval`. Called as flags are resolved. Otherwise do nothing. |
-| `close()` | Stop, and release any connections. |
+| `close()` | Stop, and release any connections. It may be called more than once, and again after a `start()` that was still running. |
 
 It gives what it receives to the repository with `notify`:
 
