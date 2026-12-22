@@ -134,17 +134,38 @@ void main() {
       expect(repo.getString('chago'), 'cat');
     });
 
-    test("a store's features meanwhile are not them", () async {
+    test("a store's features are the new context's too, and the source's "
+        'first ones after them are applied at once', () async {
+      var changes = 0;
+      repo.featuresChangedStream.listen((_) => changes++);
+      // held for ling, chago removed
+      full([_feature('1', 2, 'ling')]);
+
       repo.contextChanging();
       full([
-        _feature('1', 5, 'shared'),
+        _feature('1', 2, 'stored'),
         _feature('c', 1, 'dog', key: 'chago'),
-      ], source: 'local-yaml-store');
-      expect(repo.getString('ling-orm'), 'ling', reason: 'held back');
-      full([_feature('1', 2, 'orm')]);
-      expect(repo.getString('ling-orm'), 'orm');
+      ], source: 'local-store');
+      expect(repo.readyness, Readyness.Ready);
+      expect(repo.getString('ling-orm'), 'stored');
       await repo.release();
+      expect(repo.getString('ling-orm'), 'stored');
+      expect(repo.exists('chago'), true);
+      await pumpEventQueue();
+      expect(changes, 1);
+
+      full([_feature('1', 2, 'orm'), _feature('c', 1, 'dog', key: 'chago')]);
       expect(repo.getString('ling-orm'), 'orm');
+      await pumpEventQueue();
+      expect(changes, 2);
+
+      // and then updates are held back again
+      full([_feature('1', 3, 'orm3')]);
+      expect(repo.getString('ling-orm'), 'orm');
+      expect(repo.exists('chago'), true);
+      await repo.release();
+      expect(repo.getString('ling-orm'), 'orm3');
+      expect(repo.exists('chago'), false);
     });
 
     test('later updates are held back again', () async {
