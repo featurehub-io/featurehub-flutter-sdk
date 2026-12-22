@@ -651,6 +651,34 @@ void main() {
     expect(store.events, ['attach env', 'close']);
   });
 
+  // conformance: one-connection
+  test('initialized many times at once, it has one connection, and none once '
+      'shut down', () async {
+    final made = <_OwnTransport>[];
+    final arrived = Completer<void>();
+    final p = FeatureHubProvider(
+      transportFactory: (target) {
+        final own = _OwnTransport(target.repository, null, arrived.future);
+        made.add(own);
+        return own;
+      },
+    );
+    final all = Future.wait([
+      for (var i = 0; i < 20; i++)
+        p.initialize(EvaluationContext(targetingKey: 'orm')),
+    ]);
+    await pumpEventQueue();
+    arrived.complete();
+    await all;
+    expect(made.single.calls, ['start', 'started']);
+    expect(
+      p.resolveBooleanValue('flag', false, EvaluationContext()).value,
+      true,
+    );
+    await p.shutdown();
+    expect(made.single.calls, ['start', 'started', 'close']);
+  });
+
   group('with a transport of your own that is slow or broken', () {
     late _OwnTransport own;
 
@@ -671,7 +699,115 @@ void main() {
           .timeout(const Duration(seconds: 2));
       expect(events.single.type, ProviderEventType.error);
       expect(events.single.errorCode, ErrorCode.general);
+      expect(own.calls, ['start'], reason: 'features may still arrive');
+      await p.shutdown();
       expect(own.calls, ['start', 'close']);
+    });
+
+    FeatureHubProvider starting(Future<void> starting, fh.FeatureStore store) =>
+        FeatureHubProvider(
+          waitForReady: const Duration(milliseconds: 50),
+          stores: [store],
+          transportFactory: (target) =>
+              own = _OwnTransport(target.repository, null, starting),
+        );
+
+    test('features arriving after the timeout make it ready', () async {
+      final store = _RecordingStore([]);
+      final arrived = Completer<void>();
+      final p = starting(arrived.future, store);
+      final events = <ProviderEventType>[];
+      p.events.listen((e) => events.add(e.type));
+      await expectLater(
+        api.setProviderAndWait(p),
+        throwsA(isA<OpenFeatureException>()),
+      );
+      expect(own.calls, ['start']);
+      expect(store.events, [startsWith('attach')]);
+      expect(api.getClient().getBooleanValue('flag', false), false);
+
+      arrived.complete();
+      await pumpEventQueue();
+      expect(api.getClient().getBooleanValue('flag', false), true);
+      expect(events, [ProviderEventType.error, ProviderEventType.ready]);
+    });
+
+    test('not ready in time, reading a flag asks for the features', () async {
+      late _OnRefresh passive;
+      final p = FeatureHubProvider(
+        mode: FeatureHubUpdateMode.passivePolling,
+        waitForReady: const Duration(milliseconds: 50),
+        transportFactory: (target) => passive = _OnRefresh(target.repository),
+      );
+      await expectLater(
+        api.setProviderAndWait(p),
+        throwsA(isA<OpenFeatureException>()),
+      );
+      expect(api.getClient().getBooleanValue('flag', false), false);
+      expect(passive.refreshes, 1);
+      await pumpEventQueue();
+      expect(api.getClient().getBooleanValue('flag', false), true);
+    });
+
+    test('a flag read while it is starting asks for nothing', () async {
+      late _OnRefresh passive;
+      final attaching = Completer<void>();
+      final p = FeatureHubProvider(
+        mode: FeatureHubUpdateMode.passivePolling,
+        waitForReady: const Duration(milliseconds: 50),
+        stores: [_RecordingStore([], attaching.future)],
+        transportFactory: (target) => passive = _OnRefresh(target.repository),
+      );
+      final starting = p.initialize(EvaluationContext(targetingKey: 'orm'));
+      p.resolveBooleanValue('flag', false, EvaluationContext());
+      expect(passive.refreshes, 0);
+      attaching.complete();
+      await starting;
+      await p.shutdown();
+    });
+
+    test('a rejection after the timeout is final', () async {
+      final store = _RecordingStore([]);
+      final p = starting(Completer<void>().future, store);
+      final events = <ProviderEvent>[];
+      p.events.listen(events.add);
+      await p.initialize(EvaluationContext(targetingKey: 'orm'));
+      own.repository.notify(SSEResultState.failure, null);
+      await pumpEventQueue();
+      expect(events.map((e) => e.errorCode), [
+        ErrorCode.general,
+        ErrorCode.providerFatal,
+      ]);
+      expect(own.calls, ['start', 'close']);
+      expect(store.events, [startsWith('attach'), 'close']);
+      await p.shutdown();
+    });
+
+    test('initialized again after the timeout, only the new one is '
+        'used', () async {
+      final p = starting(Completer<void>().future, _RecordingStore([]));
+      await p.initialize(EvaluationContext(targetingKey: 'orm'));
+      final first = own;
+      await p.initialize(EvaluationContext(targetingKey: 'orm'));
+      expect(own, isNot(same(first)));
+      expect(first.calls, ['start', 'close']);
+      expect(own.calls, ['start']);
+      await p.shutdown();
+    });
+
+    test('a refresh that fails leaves the features held', () async {
+      for (final now in [true, false]) {
+        await api.setProviderAndWait(
+          FeatureHubProvider(
+            mode: FeatureHubUpdateMode.passivePolling,
+            transportFactory: (target) =>
+                _FailingRefresh(target.repository, now: now),
+          ),
+        );
+        expect(api.getClient().getBooleanValue('flag', false), true);
+        // an unhandled error would fail the test
+        await pumpEventQueue();
+      }
     });
 
     test('one that cannot start fails initialization, and is closed; the '
@@ -815,6 +951,36 @@ class _OwnTransport implements fh.FeatureHubTransport {
 
   @override
   Future<void> close() async => calls.add('close');
+}
+
+/// Gives no features when started, only when a flag being read asks.
+class _OnRefresh extends _OwnTransport {
+  int refreshes = 0;
+
+  _OnRefresh(fh.ClientFeatureRepository repository)
+    : super(repository, null, null);
+
+  @override
+  Future<void> start() async {}
+
+  @override
+  Future<void> refreshIfStale() async {
+    refreshes++;
+    repository.notify(SSEResultState.features, bundle());
+  }
+}
+
+class _FailingRefresh extends _OwnTransport {
+  /// Throw at once, rather than from the future.
+  final bool now;
+
+  _FailingRefresh(fh.ClientFeatureRepository repository, {required this.now})
+    : super(repository, null, null);
+
+  @override
+  Future<void> refreshIfStale() => now
+      ? throw StateError('offline in isaan')
+      : Future.error(StateError('offline in isaan'));
 }
 
 class _RecordingStore implements fh.FeatureStore {

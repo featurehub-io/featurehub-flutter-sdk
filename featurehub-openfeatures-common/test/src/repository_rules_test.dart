@@ -70,6 +70,52 @@ void main() {
     });
   });
 
+  group('a late deletion of the feature that had its key before', () {
+    setUp(() => full([_feature('old', 7, 'ling')]));
+
+    void delete(Map<String, dynamic> feature) =>
+        repo.notify(SSEResultState.deleteFeature, feature);
+
+    test('does not remove the one made again', () {
+      full([_feature('new', 1, 'orm')]);
+      delete({'key': 'ling-orm', 'id': 'old'});
+      expect(repo.getString('ling-orm'), 'orm');
+      delete({'key': 'ling-orm', 'id': 'new'});
+      expect(repo.exists('ling-orm'), false);
+    });
+
+    test('with no id, removes the one with the key', () {
+      delete({'key': 'ling-orm'});
+      expect(repo.exists('ling-orm'), false);
+    });
+
+    test('if either has no id, removes the one with the key', () {
+      delete({'key': 'ling-orm', 'id': ''});
+      expect(repo.exists('ling-orm'), false);
+      full([_feature('', 1, 'orm')]);
+      delete({'key': 'ling-orm', 'id': 'old'});
+      expect(repo.exists('ling-orm'), false);
+    });
+
+    test('does not remove the one made again, held back', () async {
+      repo.catchAndReleaseMode = true;
+      full([_feature('new', 1, 'orm')]);
+      delete({'key': 'ling-orm', 'id': 'old'});
+      expect(repo.exists('ling-orm'), false);
+      await repo.release();
+      expect(repo.getString('ling-orm'), 'orm');
+    });
+
+    test('of one held back discards it', () async {
+      repo.catchAndReleaseMode = true;
+      full([_feature('new', 1, 'orm')]);
+      delete({'key': 'ling-orm', 'id': 'new'});
+      expect(repo.getString('ling-orm'), 'ling');
+      await repo.release();
+      expect(repo.exists('ling-orm'), false);
+    });
+  });
+
   group('a key twice in one full set, with different ids', () {
     for (final caught in [false, true]) {
       test('the highest version, then the last, from the source'
@@ -176,6 +222,21 @@ void main() {
       await repo.release();
       expect(repo.getString('ling-orm'), 'orm2');
     });
+  });
+
+  test('a different lock at the same version is applied', () async {
+    var changes = 0;
+    repo.featuresChangedStream.listen((_) => changes++);
+    full([_feature('1', 1, 'ling')]);
+    await pumpEventQueue();
+    changes = 0;
+    full([_feature('1', 1, 'ling', locked: true)]);
+    expect(repo.featureStates.single.l, true);
+    repo.notify(SSEResultState.feature, _feature('1', 1, 'ling'));
+    expect(repo.featureStates.single.l, false);
+    full([_feature('1', 1, 'ling')]);
+    await pumpEventQueue();
+    expect(changes, 2);
   });
 
   test("a feature's listeners are told when its lock changes", () async {

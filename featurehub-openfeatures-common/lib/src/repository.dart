@@ -269,6 +269,12 @@ class ClientFeatureRepository {
   /// A context change is in progress: the next full set is its features.
   bool _contextChanging = false;
 
+  int _contextsReceived = 0;
+
+  /// How many context changes' features have arrived: when it goes up, the
+  /// features' values are those for another context, not changed features.
+  int get contextsReceived => _contextsReceived;
+
   bool get _catchActive => _catchAndReleaseMode && _initialStateResolved;
 
   // indexed by id (not key)
@@ -474,6 +480,7 @@ class ClientFeatureRepository {
             // the new context's first features, from the source or a store:
             // as at the start, nothing is held back until the source's
             _contextChanging = false;
+            _contextsReceived++;
             _initialStateResolved = false;
             _discardCaught();
           }
@@ -530,11 +537,12 @@ class ClientFeatureRepository {
           final feature = _deletedFeature(data);
           if (feature == null) break;
           // an update held back for it must not bring it back on release
-          _catchReleaseStates.removeWhere(
-            (id, f) => id == feature.id || f.key == feature.key,
-          );
-          _caughtFullSetKeys?.remove(feature.key);
+          _catchReleaseStates.removeWhere((_, f) => _isDeleted(f, feature));
           _deleteFeature(feature);
+          // (unless the one held back is a feature made again with its key)
+          if (!_catchReleaseStates.values.any((f) => f.key == feature.key)) {
+            _caughtFullSetKeys?.remove(feature.key);
+          }
           _raw(FeatureDeleted(feature.key, feature.id, source));
           break;
         case SSEResultState.config:
@@ -548,14 +556,16 @@ class ClientFeatureRepository {
   /// The feature [data] (a [FeatureState] or its JSON) deletes: only its
   /// key, and id if given, are needed.
   static ({String key, String? id})? _deletedFeature(dynamic data) {
-    if (data is FeatureState) return (key: data.key, id: data.id);
+    if (data is FeatureState) return (key: data.key, id: _idOf(data.id));
     if (data is Map && data['key'] is String) {
       final id = data['id'];
-      return (key: data['key'] as String, id: id is String ? id : null);
+      return (key: data['key'] as String, id: _idOf(id));
     }
     _log.warning('featurehub: ignoring an invalid feature deletion: $data');
     return null;
   }
+
+  static String? _idOf(Object? id) => id is String && id.isNotEmpty ? id : null;
 
   void _broadcastReadynessState() {
     if (!_readynessListeners.isClosed) {
@@ -663,10 +673,15 @@ class ClientFeatureRepository {
       }
     }
 
-    if (fs == null) {
-      return EvaluatedFeature(key: key);
-    }
+    return fs == null
+        ? EvaluatedFeature(key: key)
+        : evaluateState(fs, context: context);
+  }
 
+  /// Evaluates [fs], which need not be held here (a store's own copy, say),
+  /// for [context], as [evaluate] does but without value interceptors.
+  EvaluatedFeature evaluateState(FeatureState fs, {StrategyContext? context}) {
+    final key = fs.key;
     final strategies = fs.strategies;
     if (strategies == null || strategies.isEmpty) {
       // server-evaluated (or no strategies): the server has already applied
@@ -802,6 +817,7 @@ class ClientFeatureRepository {
       a.version == b.version &&
       a.value == b.value &&
       a.v == b.v &&
+      a.l == b.l &&
       a.id == b.id &&
       a.type == b.type;
 
@@ -879,10 +895,18 @@ class ClientFeatureRepository {
     return missing.isNotEmpty;
   }
 
+  /// By id, as a feature made again with the same key has a new id and is
+  /// another feature; or by key, if either has no id.
+  static bool _isDeleted(FeatureState f, ({String key, String? id}) deleted) =>
+      deleted.id == null || f.id.isEmpty
+      ? f.key == deleted.key
+      : f.id == deleted.id;
+
   void _deleteFeature(({String key, String? id}) feature) {
     final holder = _features[feature.key];
-    if (holder != null && holder._featureState != null) {
-      holder._removed();
+    final held = holder?._featureState;
+    if (held != null && _isDeleted(held, feature)) {
+      holder!._removed();
       _featuresChanged();
     }
   }

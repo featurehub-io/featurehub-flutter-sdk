@@ -326,6 +326,16 @@ class IPNetworkMatcher implements StrategyMatcher {
     }
   }
 
+  /// Whether [block] contains [ip]: not if either is invalid, so an invalid
+  /// block does not stop the others matching.
+  static bool _contains(String block, String ip) {
+    try {
+      return Netmask(block).contains(ip);
+    } on FormatException {
+      return false;
+    }
+  }
+
   @override
   bool match(Object comparedValue, FeatureRolloutStrategyAttribute attr) {
     final vals = _stringValues(attr.values);
@@ -336,7 +346,7 @@ class IPNetworkMatcher implements StrategyMatcher {
       switch (attr.conditional) {
         case _Cond.EQUALS:
         case _Cond.INCLUDES:
-          return vals.any((v) => Netmask(v).contains(ip));
+          return vals.any((v) => _contains(v, ip));
         case _Cond.NOT_EQUALS:
         case _Cond.EXCLUDES:
           return !vals.any((v) => Netmask(v).contains(ip));

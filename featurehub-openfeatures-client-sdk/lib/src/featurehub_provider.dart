@@ -156,6 +156,9 @@ final class FeatureHubProvider
   final _events = StreamController<ProviderEvent>.broadcast(sync: true);
   fh.FeatureHubConnection? _connection;
   fh.ProviderStateTracker? _tracker;
+
+  /// After initialization has timed out, waits for the features.
+  StreamSubscription<fh.Readyness>? _lateReady;
   bool _ready = false;
 
   /// Give both [host] and [apiKey] to connect to FeatureHub, or a
@@ -290,12 +293,22 @@ final class FeatureHubProvider
   static Map<String, Object?> _contextMap(EvaluationContext context) =>
       context.asMap();
 
+  Future<void>? _initializing;
+
+  /// Connects, and waits for features. Called again while that is in
+  /// progress, it waits for the same connection rather than open another.
   @override
   Future<void> initialize(EvaluationContext context, {String? domain}) async {
     if (_shutDown) {
       _emitShutDown();
       return;
     }
+    return _initializing ??= _initialize(
+      context,
+    ).whenComplete(() => _initializing = null);
+  }
+
+  Future<void> _initialize(EvaluationContext context) async {
     // check the context first, so nothing is started for an invalid one
     fh.MappedContext? initialContext;
     if (!clientEvaluated) {
@@ -311,6 +324,8 @@ final class FeatureHubProvider
       }
     }
 
+    // one still waiting for features, along with what its stores follow
+    if (_connection case final earlier?) await _abandon(earlier);
     final connection =
         _connectionFactory?.call(this) ??
         fh.FeatureHubConnection(
@@ -396,10 +411,26 @@ final class FeatureHubProvider
                   '$waitForReady.',
         errorCode: fatal ? ErrorCode.providerFatal : ErrorCode.general,
       );
-      await _abandon(connection);
+      if (fatal) {
+        await _abandon(connection);
+      } else if (!_shutDown) {
+        // the features may still arrive
+        _lateReady = connection.repository.readynessStream
+            .where((r) => r == fh.Readyness.Ready || r == fh.Readyness.Failed)
+            .take(1)
+            .listen(
+              (r) => r == fh.Readyness.Ready
+                  ? _becomeReady(connection)
+                  : _rejectedLate(connection),
+            );
+      }
       return;
     }
+    _becomeReady(connection);
+  }
 
+  void _becomeReady(fh.FeatureHubConnection connection) {
+    if (_shutDown) return;
     _ready = true;
     _tracker = fh.ProviderStateTracker(
       connection.repository,
@@ -414,6 +445,26 @@ final class FeatureHubProvider
     _emit(ProviderEventType.ready);
   }
 
+  /// The source rejected the provider after initialization had timed out.
+  Future<void> _rejectedLate(fh.FeatureHubConnection connection) async {
+    if (_shutDown) return;
+    _emit(
+      ProviderEventType.error,
+      message: _rejected(connection),
+      errorCode: ErrorCode.providerFatal,
+    );
+    await _abandon(connection);
+  }
+
+  /// Refreshes features that are out of date, without waiting. If a transport
+  /// of the application's own fails (the built-in ones log it themselves) the
+  /// features held are still used.
+  void _refresh(fh.FeatureHubConnection connection) {
+    Future.sync(connection.refreshIfStale).catchError((Object e, StackTrace s) {
+      _log.warning('${connection.sourceDescription} did not refresh', e, s);
+    }).ignore();
+  }
+
   void _emitShutDown() => _emit(
     ProviderEventType.error,
     message:
@@ -425,6 +476,11 @@ final class FeatureHubProvider
   /// Closes what an initialization that failed has opened.
   Future<void> _abandon(fh.FeatureHubConnection connection) async {
     _connection = null;
+    _ready = false;
+    _lateReady?.cancel();
+    _lateReady = null;
+    _tracker?.cancel();
+    _tracker = null;
     try {
       await connection.close();
     } catch (e, s) {
@@ -505,6 +561,8 @@ final class FeatureHubProvider
   Future<void> shutdown() async {
     _shutDown = true;
     _ready = false;
+    await _lateReady?.cancel();
+    _lateReady = null;
     await _tracker?.cancel();
     _tracker = null;
     final connection = _connection;
@@ -560,16 +618,19 @@ final class FeatureHubProvider
     final connection = _connection;
     fh.FeatureHubResolution<T> resolution;
 
+    // resolution is synchronous: refresh for the next one. (Also when no
+    // features arrived in time, as nothing else asks for them again)
+    if (connection != null &&
+        (_ready || _lateReady != null) &&
+        mode == fh.FeatureHubUpdateMode.passivePolling) {
+      _refresh(connection);
+    }
     if (connection == null || !_ready) {
       resolution = connection?.repository.readyness == fh.Readyness.Failed
           ? fh.fatalResolution(defaultValue)
           : fh.notReadyResolution(defaultValue);
     } else {
       try {
-        if (mode == fh.FeatureHubUpdateMode.passivePolling) {
-          // resolution is synchronous: refresh for the next one
-          unawaited(connection.refreshIfStale());
-        }
         // a context change in progress: the features held are the previous
         // context's (resolutions are synchronous, so they cannot wait)
         final changeStarted = connection.contextChangeStartedAt;

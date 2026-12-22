@@ -373,6 +373,50 @@ void main() {
       repository.shutdown();
     });
 
+    test('with catch and release, the values are those of the ETag', () async {
+      final (repository, store) = await _store([_f('ling', 1)]);
+      repository.catchAndReleaseMode = true;
+      final before = store.featureSnapshot();
+
+      repository.notify(SSEResultState.features, [
+        _f('ling', 2, value: 'fiona'),
+      ]);
+      await _pump();
+      final held = store.featureSnapshot();
+      expect(held.etag, isNot(before.etag));
+      expect(held.snapshot.features.single.value, 'fiona');
+
+      await repository.release();
+      await _pump();
+      final released = store.featureSnapshot();
+      expect(released.etag, held.etag);
+      expect(released.snapshot.features.single.value, 'fiona');
+      await store.close();
+      repository.shutdown();
+    });
+
+    test('follows a lock with no new version, and deletes by key where there '
+        'is no id', () async {
+      final (repository, store) = await _store([_f('ling', 1), _f('', 1)]);
+      repository.notify(SSEResultState.feature, _f('ling', 1)..l = true);
+      await _pump();
+      FeatureState? served(String key) => store
+          .featureSnapshot(includeStrategies: true)
+          .snapshot
+          .features
+          .where((f) => f.key == key)
+          .firstOrNull;
+      expect(served('key-ling')!.l, true);
+      repository
+        ..notify(SSEResultState.deleteFeature, {'key': 'key-ling', 'id': ''})
+        ..notify(SSEResultState.deleteFeature, {'key': 'key-', 'id': 'orm'});
+      await _pump();
+      expect(served('key-ling'), isNull);
+      expect(served('key-'), isNull);
+      await store.close();
+      repository.shutdown();
+    });
+
     test('is not ready before features arrive', () async {
       final repository = ClientFeatureRepository();
       final store = FeatureSnapshotStore();

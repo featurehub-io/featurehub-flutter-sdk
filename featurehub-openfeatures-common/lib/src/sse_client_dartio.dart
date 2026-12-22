@@ -123,14 +123,8 @@ class EventSourceRepositoryListener {
         if (_closed) return;
         // the header is sent when connecting, so a context change needs a
         // new connection
-        if (_subscription != null || _es != null) {
-          await _disconnect();
-        } else {
-          // a connection may still be opening: discard it
-          _generation++;
-        }
         // ignore: unawaited_futures
-        _init();
+        _reconnect();
       });
     } else if (!_closed) {
       _repository.clientContext
@@ -142,9 +136,21 @@ class EventSourceRepositoryListener {
   /// been closed.
   void retry() {
     if (_closed) return;
-    _disconnect().then((_) {
-      if (!_closed) _init();
-    });
+    _reconnect();
+  }
+
+  /// Drops the current connection, or one still opening, and opens another,
+  /// unless a later change or [close] has dropped this one too by the time
+  /// the old connection has closed.
+  Future<void> _reconnect() async {
+    if (_subscription == null && _es == null) {
+      _generation++;
+      return _init();
+    }
+    final disconnected = _disconnect();
+    final generation = _generation;
+    await disconnected;
+    if (generation == _generation) await _init();
   }
 
   bool configEvent(Event event) {

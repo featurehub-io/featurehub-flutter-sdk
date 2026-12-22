@@ -269,6 +269,8 @@ void main() {
 
     server.update([_colour(version: 2)]);
     server.hold = Completer<void>();
+    // past the interval, or nothing would be refreshed
+    await Future<void>.delayed(const Duration(milliseconds: 5));
     final slow = c.refreshIfStale();
     await Future<void>.delayed(const Duration(milliseconds: 100));
     final changed = c.setContext(

@@ -38,6 +38,11 @@
   meanwhile.
 - `waitForReady` covers starting too, so a server that accepts a request and
   never answers cannot hang initialization.
+- Initialized again while still initializing, a provider opens no second
+  connection.
+- When features do not arrive within `waitForReady`, initialization still
+  fails, but the provider keeps trying and becomes ready when they do. With
+  `passivePolling` it asks again when a flag is read.
 - When a context change times out and its features arrive later, the provider
   reports `configurationChanged` for every flag.
 - A `featuresUrl` option, instead of `host` and `apiKey`: the provider polls

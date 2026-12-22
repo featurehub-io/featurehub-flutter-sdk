@@ -51,6 +51,12 @@
   never answers cannot hang initialization; and with `passivePolling` a
   resolution waits no longer than that for a refresh, then uses the features
   held.
+- Initialized again while still initializing, a provider opens no second
+  connection.
+- When features do not arrive within `waitForReady`, initialization still
+  fails, but the provider keeps trying and becomes ready when they do.
+- A transport of your own that fails to refresh leaves the features held in
+  use.
 - `FeatureSnapshotStore`, a feature store that serves the provider's features
   to your own server's clients (`featureSnapshot`, `etagFor`): evaluated for
   each request's context, without value interceptors, or with no context, as

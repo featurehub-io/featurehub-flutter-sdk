@@ -65,6 +65,14 @@ OpenFeature providers for Dart.
 * `FeatureHubConnection.setContext` for a context whose request failed asks for it again (unless `askAgain` is false),
   and `startAndWait` limits starting and the wait for features together. The snapshot client forgets its `ETag` when the
   context changes
+* Two quick context changes on a server-evaluated streaming key no longer leave the first one's stream open (`dart:io`)
+* A late deletion of a feature that has been made again with the same key leaves the new one. A deletion is matched by id,
+  or by key if either has none
+* A different lock at the same version is applied
+* A FeatureHub host may end in `/` when polling
+* An invalid address among an `IP_ADDRESS` strategy's values no longer stops `EQUALS` and `INCLUDES` matching the others
+* `ProviderStateTracker` reports a flag whose value, strategy or lock changes without a new version, except for a new
+  context's features. `ClientFeatureRepository` adds `evaluateState` and `contextsReceived`
 * `SharedFeatureStore`, a store whose features processes share, and `FeatureStoreTarget.readOnly`: a server can get
   its features from such a store alone
 * `FeatureStoreTarget` gains `sendsContext` and `contextHeader` (the context the provider starts with), and

@@ -10,6 +10,9 @@ import 'dart:io';
 
 import 'package:featurehub_client_api/api.dart';
 import 'package:featurehub_openfeatures_common/featurehub_openfeatures_common.dart';
+import 'package:featurehub_openfeatures_common/src/transport/polling_limits.dart';
+import 'package:featurehub_sse_client/featurehub_sse_client.dart'
+    show ReconnectPolicy;
 import 'package:test/test.dart';
 
 const _wait = Duration(seconds: 2);
@@ -153,6 +156,26 @@ void main() {
         expect(requests, hasLength(3));
       });
 
+      test('with passive polling, a read asks again for a context whose '
+          'request failed, once an interval', () async {
+        minPollingInterval = const Duration(milliseconds: 1);
+        addTearDown(() => minPollingInterval = defaultMinPollingInterval);
+        await start(const Duration(milliseconds: 200));
+        failing = {'orm'};
+        await connection.setContext(
+          _context('orm'),
+          const Duration(milliseconds: 50),
+        );
+        failing = {};
+        await connection.refreshIfStale();
+        expect(requests, hasLength(2));
+        await Future<void>.delayed(const Duration(milliseconds: 220));
+        await connection.refreshIfStale();
+        expect(requests, hasLength(3));
+        expect(connection.repository.readyness, Readyness.Ready);
+        expect(connection.repository.getString('who'), 'orm');
+      });
+
       test('asking for it while its request is in flight waits for '
           'that one', () async {
         await start();
@@ -171,6 +194,34 @@ void main() {
         ]);
         expect(requests, hasLength(2));
       });
+    });
+  }
+
+  for (final mode in FeatureHubUpdateMode.values) {
+    test('once closed, nothing asks (${mode.name})', () async {
+      minPollingInterval = const Duration(milliseconds: 1);
+      addTearDown(() => minPollingInterval = defaultMinPollingInterval);
+      failing = {'ling'};
+      final connection = FeatureHubConnection(
+        host: 'http://127.0.0.1:${server.port}',
+        apiKey: 'env/key',
+        mode: mode,
+        pollInterval: const Duration(milliseconds: 150),
+        // the attempt that fails is waiting to be made again
+        reconnectPolicy: const ReconnectPolicy(
+          delay: Duration(milliseconds: 150),
+        ),
+      );
+      unawaited(connection.start(context: _context('ling')));
+      await Future<void>.delayed(const Duration(milliseconds: 80));
+      expect(requests, hasLength(1));
+      await connection.close();
+      connection.repository.clientContext.userKey('orm').build();
+      await Future<void>.delayed(const Duration(milliseconds: 200));
+      await connection.refreshIfStale();
+      await connection.start(context: _context('orm'));
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      expect(requests, hasLength(1));
     });
   }
 

@@ -47,8 +47,10 @@ class ServedSnapshot {
 /// values; it then has no features, and [featureSnapshot] throws
 /// [FeatureSnapshotNotReady].
 ///
-/// With a context, each feature is evaluated for it, by the provider's
-/// repository, without value interceptors. With none, the server's code
+/// With a context, each feature is evaluated for it, without value
+/// interceptors. That is from the store's copy, which has the latest
+/// features: in catch and release mode, clients get updates that the
+/// provider's own flags are still holding back. With none, the server's code
 /// chooses ([featureSnapshot]'s `includeStrategies`): evaluate as for an
 /// empty context (the default), or serve the features as delivered,
 /// strategies included, for clients that evaluate locally (a provider with
@@ -111,6 +113,7 @@ class FeatureSnapshotStore implements FeatureStore {
                 (held.version == feature.version &&
                     held.value == feature.value &&
                     held.v == feature.v &&
+                    held.l == feature.l &&
                     held.type == feature.type))) {
           return;
         }
@@ -118,7 +121,9 @@ class FeatureSnapshotStore implements FeatureStore {
         _changed();
       case FeatureDeleted(:final key, :final id):
         final before = _copy.length;
-        _copy.removeWhere((fid, f) => id != null ? fid == id : f.key == key);
+        _copy.removeWhere(
+          (fid, f) => id == null || fid.isEmpty ? f.key == key : fid == id,
+        );
         if (_copy.length != before) _changed();
     }
   }
@@ -166,7 +171,7 @@ class FeatureSnapshotStore implements FeatureStore {
     } else {
       final strategyContext = mapped.strategyContext;
       features = [
-        for (final f in copy) ?_evaluated(repository, f.key, strategyContext),
+        for (final f in copy) _evaluated(repository, f, strategyContext),
       ];
     }
     final header = asDelivered ? null : mapped.header;
@@ -196,19 +201,12 @@ class FeatureSnapshotStore implements FeatureStore {
     return '"$sha"';
   }
 
-  static FeatureState? _evaluated(
+  static FeatureState _evaluated(
     ClientFeatureRepository repository,
-    String key,
+    FeatureState fs,
     StrategyContext context,
   ) {
-    final evaluated = repository.evaluate(
-      key,
-      context: context,
-      interceptors: false,
-    );
-    final fs = evaluated.featureState;
-    // deleted meanwhile: left out
-    if (fs == null) return null;
+    final evaluated = repository.evaluateState(fs, context: context);
     return FeatureState(
       id: fs.id,
       key: fs.key,

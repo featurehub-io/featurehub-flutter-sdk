@@ -1278,6 +1278,79 @@ void main() {
     Future<void> initialize(FeatureHubProvider p) =>
         p.initializeProvider(const EvaluationContext(attributes: {}));
 
+    test('features arriving after the timeout make it ready', () async {
+      final store = _RecordingStore([]);
+      final arrived = Completer<void>();
+      final p = ownProvider([store], starting: arrived.future);
+      final events = <ProviderLifecycleEventType>[];
+      p.providerEvents.listen((e) => events.add(e.type));
+
+      await expectLater(initialize(p), failsWith(ErrorCode.GENERAL));
+      expect(own.calls, ['start'], reason: 'it is not closed');
+      expect(store.events, [startsWith('attach')]);
+      expect(
+        (await p.getBooleanFlag('flag', false)).errorCode,
+        ErrorCode.PROVIDER_NOT_READY,
+      );
+
+      arrived.complete();
+      await pumpEventQueue();
+      expect((await p.getBooleanFlag('flag', false)).value, true);
+      expect(events, [
+        ProviderLifecycleEventType.PROVIDER_ERROR,
+        ProviderLifecycleEventType.PROVIDER_READY,
+      ]);
+      await p.shutdownProvider();
+      expect(own.calls.last, 'close');
+      expect(store.events.last, 'close');
+    });
+
+    test('a rejection after the timeout is final', () async {
+      final store = _RecordingStore([]);
+      final p = ownProvider([store], starting: Completer<void>().future);
+      final events = <ProviderLifecycleEvent>[];
+      p.providerEvents.listen(events.add);
+      await expectLater(initialize(p), failsWith(ErrorCode.GENERAL));
+
+      own.repository.notify(SSEResultState.failure, null);
+      await pumpEventQueue();
+      expect(events.map((e) => e.errorCode), [
+        ErrorCode.GENERAL,
+        ErrorCode.PROVIDER_FATAL,
+      ]);
+      expect(own.calls, ['start', 'close']);
+      expect(store.events, [startsWith('attach'), 'close']);
+      await p.shutdownProvider();
+    });
+
+    test('initialized again after the timeout, only the new one is '
+        'used', () async {
+      final p = ownProvider([], starting: Completer<void>().future);
+      await expectLater(initialize(p), failsWith(ErrorCode.GENERAL));
+      final first = own;
+      await expectLater(initialize(p), failsWith(ErrorCode.GENERAL));
+      expect(own, isNot(same(first)));
+      expect(first.calls, ['start', 'close']);
+      expect(own.calls, ['start']);
+      await p.shutdownProvider();
+      expect(own.calls, ['start', 'close']);
+    });
+
+    test('a refresh that fails leaves the features held', () async {
+      for (final now in [true, false]) {
+        final p = FeatureHubProvider(
+          environment: const {},
+          transportFactory: (target) =>
+              _FailingRefresh(target.repository, now: now),
+        );
+        await initialize(p);
+        final flag = await p.getBooleanFlag('flag', false);
+        expect(flag.value, true);
+        expect(flag.errorCode, isNull);
+        await p.shutdownProvider();
+      }
+    });
+
     test('one that cannot start fails initialization, and is closed; the '
         'provider can be initialized again', () async {
       final store = _RecordingStore([]);
@@ -1380,18 +1453,51 @@ void main() {
     expect(transport, isNull);
   });
 
+  // conformance: one-connection
+  test('initialized many times at once, it has one connection, and none once '
+      'shut down', () async {
+    final made = <_OwnTransport>[];
+    final arrived = Completer<void>();
+    final p = FeatureHubProvider(
+      environment: const {},
+      transportFactory: (target) {
+        final own = _OwnTransport(target.repository, null, arrived.future);
+        made.add(own);
+        return own;
+      },
+    );
+    final all = Future.wait([
+      for (var i = 0; i < 20; i++)
+        p.initializeProvider(const EvaluationContext(attributes: {})),
+    ]);
+    await pumpEventQueue();
+    arrived.complete();
+    await all;
+    expect(made.single.calls, ['start', 'started']);
+    expect((await p.getBooleanFlag('flag', false)).value, true);
+    await p.shutdownProvider();
+    expect(made.single.calls, ['start', 'started', 'close']);
+  });
+
   // conformance: bounded-waits
   group('a server that accepts requests and never answers', () {
     late HttpServer silent;
+
+    /// Answers 503.
+    var unavailable = false;
     var answering = false;
     var requests = 0;
 
     setUp(() async {
-      answering = false;
+      answering = unavailable = false;
       requests = 0;
       silent = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
       silent.listen((request) async {
         requests++;
+        if (unavailable) {
+          request.response.statusCode = 503;
+          return request.response.close();
+        }
         if (!answering) return;
         request.response
           ..headers.contentType = ContentType.json
@@ -1443,6 +1549,29 @@ void main() {
         await p.shutdownProvider();
       });
     }
+
+    test('passive polling recovers from an outage at the start', () async {
+      unavailable = answering = true;
+      final p = polling(FeatureHubUpdateMode.passivePolling);
+      final events = <ProviderLifecycleEventType>[];
+      p.providerEvents.listen((e) => events.add(e.type));
+      await expectLater(
+        api.setProviderAndWait(p),
+        throwsA(isA<ProviderException>()),
+      );
+      unavailable = false;
+      await Future<void>.delayed(const Duration(milliseconds: 30));
+      // reading a flag asks for the features
+      final client = api.getClient('kwong');
+      expect(await client.getBooleanFlag('flag', defaultValue: false), false);
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      expect(await client.getBooleanFlag('flag', defaultValue: false), true);
+      expect(events, [
+        ProviderLifecycleEventType.PROVIDER_ERROR,
+        ProviderLifecycleEventType.PROVIDER_READY,
+      ]);
+      await p.shutdownProvider();
+    });
 
     test('a passive resolution gives the held value', () async {
       answering = true;
@@ -1653,6 +1782,19 @@ class _OwnTransport implements FeatureHubTransport {
 
   @override
   Future<void> close() async => calls.add('close');
+}
+
+class _FailingRefresh extends _OwnTransport {
+  /// Throw at once, rather than from the future.
+  final bool now;
+
+  _FailingRefresh(ClientFeatureRepository repository, {required this.now})
+    : super(repository, null, null);
+
+  @override
+  Future<void> refreshIfStale() => now
+      ? throw StateError('offline in isaan')
+      : Future.error(StateError('offline in isaan'));
 }
 
 class _RecordingStore implements FeatureStore {

@@ -288,6 +288,37 @@ void main() {
     expect(listener.closed, true);
   });
 
+  test('changes while an open connection is closing keep only the latest, and '
+      'closing leaves none', () async {
+    final streams = <PublishSubject<Event>>[];
+    final rep = _MockRepository();
+    final listener = _RecordingSseClient('', '', rep, streams);
+    await listener.init();
+    rep.clientContext.userKey('ling').build();
+    await pumpEventQueue();
+
+    List<String?> listened() => [
+      for (var i = 0; i < streams.length; i++)
+        if (streams[i].hasListener) listener.headers[i],
+    ];
+    expect(listened(), ['userkey=ling']);
+
+    rep.clientContext.userKey('orm').build();
+    rep.clientContext.userKey('kwong').build();
+    await pumpEventQueue();
+    expect(listened(), ['userkey=kwong']);
+
+    listener
+      ..retry()
+      ..retry();
+    await pumpEventQueue();
+    expect(listened(), ['userkey=kwong']);
+
+    listener.close();
+    await pumpEventQueue();
+    expect(listened(), isEmpty);
+  });
+
   test('quick context changes keep only the latest connection', () async {
     final streams = <PublishSubject<Event>>[];
     final rep = _MockRepository();

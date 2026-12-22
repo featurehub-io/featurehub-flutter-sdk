@@ -1072,11 +1072,12 @@ void main() {
       );
       const context = EvaluationContext(attributes: {});
       await expectLater(p.initializeProvider(context), throwsException);
-      expect(opened.single.closed, true);
+      expect(opened.single.closed, false, reason: 'it keeps trying');
 
       answers = true;
       await p.initializeProvider(context);
       await _settle();
+      expect(opened.first.closed, true);
       expect(lazy.connected, true);
       expect(opened, hasLength(2));
       expect(opened.last.data[_featuresKey], contains('ling-v1'));
