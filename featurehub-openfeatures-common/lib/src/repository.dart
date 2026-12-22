@@ -337,7 +337,8 @@ class ClientFeatureRepository {
   /// makes it Ready again. Does nothing unless Ready.
   ///
   /// In catch and release mode that full set is applied at once, and discards
-  /// the updates held back before it, which were for the old context.
+  /// the updates held back before it, which were for the old context. If it is
+  /// a store's, the source's first full set after it is applied at once too.
   void contextChanging() {
     if (_hasReceivedInitialState && !_stoppedForGood) _contextChanging = true;
     if (_readynessState == Readyness.Ready) _setReadyness(Readyness.Stale);
@@ -469,13 +470,14 @@ class ClientFeatureRepository {
           _raw(FeaturesReceived(List.unmodifiable(features), source));
           final fromSource = source == featureHubEdgeSource;
           final applied = _onePerKey(features, highestVersion: fromSource);
-          // (a store's features are not the new context's)
-          final contextChanged = _contextChanging && fromSource;
-          if (contextChanged) {
+          if (_contextChanging) {
+            // the new context's first features, from the source or a store:
+            // as at the start, nothing is held back until the source's
             _contextChanging = false;
+            _initialStateResolved = false;
             _discardCaught();
           }
-          if (_hasReceivedInitialState && _catchActive && !contextChanged) {
+          if (_hasReceivedInitialState && _catchActive) {
             _catchUpdatedFeatures(applied, fromSource: fromSource);
             _caughtFullSetKeys = {for (final f in features) f.key};
             // the features are held back, but they have arrived, so the
