@@ -5,6 +5,7 @@ import 'dart:io';
 import 'package:featurehub_client_api/api.dart';
 import 'package:featurehub_openfeatures_common/featurehub_openfeatures_common.dart';
 import 'package:featurehub_openfeatures_server_sdk/featurehub_openfeatures_server_sdk.dart';
+import 'package:featurehub_openfeatures_common/src/transport/polling_limits.dart';
 import 'package:featurehub_openfeatures_server_sdk/src/environment.dart';
 import 'package:openfeature_dart_server_sdk/client.dart';
 import 'package:openfeature_dart_server_sdk/evaluation_context.dart';
@@ -798,6 +799,233 @@ void main() {
     expect(events.last.flagsChanged, ['flag']);
   });
 
+  group('read-only', () {
+    const key = 'default/env-1/key*secret';
+
+    FeatureState feature(String value, {String id = 'ling', int version = 1}) =>
+        FeatureState(
+          id: id,
+          key: id,
+          version: version,
+          type: FeatureValueType.STRING,
+          value: value,
+        );
+
+    Future<String> flag(String key) =>
+        api.getClient('test').getStringFlag(key, defaultValue: 'none');
+
+    test('resolves from the store, and ignores the host', () async {
+      final edge = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      var requests = 0;
+      edge.listen((request) {
+        requests++;
+        request.response.close();
+      });
+      final store = _SharedStore([
+        FeatureState(
+          id: 'ling',
+          key: 'ling',
+          version: 1,
+          type: FeatureValueType.STRING,
+          value: 'mango',
+          strategies: [
+            FeatureRolloutStrategy(
+              id: 'isaan',
+              value: 'durian',
+              attributes: [
+                FeatureRolloutStrategyAttribute(
+                  conditional: RolloutStrategyAttributeConditional.EQUALS,
+                  fieldName: 'country',
+                  values: ['thailand'],
+                  type: RolloutStrategyFieldType.STRING,
+                ),
+              ],
+            ),
+          ],
+        ),
+      ]);
+      final p = FeatureHubProvider.readOnly(
+        store: store,
+        environment: {
+          'FEATUREHUB_EDGE_URL': 'http://localhost:${edge.port}',
+          'FEATUREHUB_CLIENT_API_KEY': key,
+          'FEATUREHUB_CONNECT_TYPE': 'nonsense',
+          'FEATUREHUB_CONNECT_INTERVAL': '1',
+        },
+      );
+      await api.setProviderAndWait(p);
+      expect(p.readOnly, true);
+      expect(p.host, isNull);
+      expect(p.connectsToFeatureHub, false);
+      expect(store.target!.readOnly, true);
+      expect(store.target!.host, isNull);
+      expect(store.target!.environmentId, 'env-1');
+      expect(await flag('ling'), 'mango');
+      expect(
+        await api
+            .getClient('test')
+            .getStringFlag(
+              'ling',
+              defaultValue: 'none',
+              context: const EvaluationContext(
+                attributes: {'country': 'thailand'},
+              ),
+            ),
+        'durian',
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      expect(requests, 0);
+      await edge.close();
+    });
+
+    test('becomes ready when features appear after the deadline', () async {
+      final store = _SharedStore([]);
+      final p = FeatureHubProvider.readOnly(
+        apiKey: key,
+        store: store,
+        environment: const {},
+        waitForReady: const Duration(milliseconds: 20),
+      );
+      final events = <ProviderLifecycleEventType>[];
+      p.providerEvents.listen((e) => events.add(e.type));
+      await expectLater(
+        api.setProviderAndWait(p),
+        throwsA(
+          isA<ProviderException>().having(
+            (e) => e.code,
+            'code',
+            ErrorCode.GENERAL,
+          ),
+        ),
+      );
+      expect(store.events, ['attach env-1'], reason: 'it is not closed');
+      final early = await p.getStringFlag('ling', 'none');
+      expect(early.errorCode, ErrorCode.PROVIDER_NOT_READY);
+
+      store.load([feature('mango')]);
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      expect(await flag('ling'), 'mango');
+      store.load([feature('durian', version: 2)]);
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      expect(await flag('ling'), 'durian');
+      expect(events, [
+        ProviderLifecycleEventType.PROVIDER_ERROR,
+        ProviderLifecycleEventType.PROVIDER_READY,
+        ProviderLifecycleEventType.PROVIDER_CONFIGURATION_CHANGED,
+      ]);
+
+      await p.shutdownProvider();
+      expect(store.events, ['attach env-1', 'close']);
+    });
+
+    test('can be initialized again while it is not ready', () async {
+      final store = _SharedStore([]);
+      final p = FeatureHubProvider.readOnly(
+        apiKey: key,
+        store: store,
+        environment: const {},
+        waitForReady: const Duration(milliseconds: 20),
+      );
+      const context = EvaluationContext(attributes: {});
+      await expectLater(
+        p.initializeProvider(context),
+        throwsA(isA<ProviderException>()),
+      );
+      final again = p.initializeProvider(context);
+      store.load([feature('mango')]);
+      await again;
+      expect(store.events, ['attach env-1'], reason: 'it stays attached');
+      expect((await p.getStringFlag('ling', 'none')).value, 'mango');
+      await p.shutdownProvider();
+    });
+
+    test('does not become ready once shut down', () async {
+      final store = _SharedStore([]);
+      final p = FeatureHubProvider.readOnly(
+        apiKey: key,
+        store: store,
+        environment: const {},
+        waitForReady: const Duration(milliseconds: 20),
+      );
+      final events = <ProviderLifecycleEventType>[];
+      p.providerEvents.listen((e) => events.add(e.type));
+      final initializing = p.initializeProvider(
+        const EvaluationContext(attributes: {}),
+      );
+      await Future<void>.delayed(Duration.zero);
+      final failed = expectLater(
+        initializing,
+        throwsA(isA<ProviderException>()),
+      );
+      await p.shutdownProvider();
+      await failed;
+      store.load([feature('mango')]);
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      expect(
+        events,
+        isNot(contains(ProviderLifecycleEventType.PROVIDER_READY)),
+      );
+    });
+
+    test(
+      'attaches other stores first, so its features replace theirs',
+      () async {
+        final p = FeatureHubProvider.readOnly(
+          apiKey: key,
+          stores: [
+            _RecordingStore([feature('local'), feature('local', id: 'orm')]),
+          ],
+          store: _SharedStore([feature('mango')]),
+          environment: const {},
+        );
+        await api.setProviderAndWait(p);
+        expect(await flag('ling'), 'mango');
+        expect(await flag('orm'), 'none');
+      },
+    );
+
+    test('requires a client-evaluated API key', () {
+      void refuses(String? apiKey, Map<String, String> environment) => expect(
+        () => FeatureHubProvider.readOnly(
+          apiKey: apiKey,
+          store: _SharedStore([]),
+          environment: environment,
+        ),
+        throwsA(isA<ArgumentError>().having((e) => e.name, 'name', 'apiKey')),
+      );
+      refuses(null, const {});
+      refuses(' ', const {});
+      refuses(null, const {'FEATUREHUB_SERVER_API_KEY': 'env-1/key'});
+      refuses('env-1/key', const {'FEATUREHUB_CLIENT_API_KEY': key});
+      // no environment id: nothing is stored under one, so never ready
+      refuses('lingling*orm', const {});
+      refuses('/lingling*orm', const {});
+      refuses('default//lingling*orm', const {});
+    });
+
+    test('ignores a server-evaluated key in the environment', () {
+      final p = FeatureHubProvider.readOnly(
+        store: _SharedStore([]),
+        environment: const {
+          'FEATUREHUB_CLIENT_API_KEY': key,
+          'FEATUREHUB_SERVER_API_KEY': 'default/env-2/key',
+        },
+      );
+      expect(p.apiKey, key);
+    });
+
+    test('is not chosen by leaving out the host', () {
+      expect(
+        () => FeatureHubProvider(
+          apiKey: key,
+          stores: [_SharedStore([])],
+          environment: const {},
+        ),
+        throwsA(isA<ArgumentError>().having((e) => e.name, 'name', 'host')),
+      );
+    });
+  });
+
   test('stores are attached before connecting, and closed', () async {
     final store = _RecordingStore([
       FeatureState(
@@ -1029,6 +1257,105 @@ void main() {
     expect(store.events, ['attach env', 'close']);
   });
 
+  group('with a transport of your own', () {
+    late _OwnTransport own;
+
+    FeatureHubProvider ownProvider(
+      List<FeatureStore> stores, {
+      Object? error,
+      Future<void>? starting,
+    }) => FeatureHubProvider(
+      environment: const {},
+      stores: stores,
+      waitForReady: const Duration(milliseconds: 100),
+      transportFactory: (target) =>
+          own = _OwnTransport(target.repository, error, starting),
+    );
+
+    Matcher failsWith(ErrorCode code) =>
+        throwsA(isA<ProviderException>().having((e) => e.code, 'code', code));
+
+    Future<void> initialize(FeatureHubProvider p) =>
+        p.initializeProvider(const EvaluationContext(attributes: {}));
+
+    test('one that cannot start fails initialization, and is closed; the '
+        'provider can be initialized again', () async {
+      final store = _RecordingStore([]);
+      Object? error = StateError('no route to kwong');
+      final p = FeatureHubProvider(
+        environment: const {},
+        stores: [store],
+        transportFactory: (target) =>
+            own = _OwnTransport(target.repository, error, null),
+      );
+      final events = <ProviderLifecycleEvent>[];
+      p.providerEvents.listen(events.add);
+
+      await expectLater(initialize(p), failsWith(ErrorCode.GENERAL));
+      expect(events.single.type, ProviderLifecycleEventType.PROVIDER_ERROR);
+      expect(events.single.errorCode, ErrorCode.GENERAL);
+      expect(events.single.message, contains('no route to kwong'));
+      expect(own.calls, ['start', 'close']);
+      expect(store.events, [startsWith('attach'), 'close']);
+      expect(p.repository, isNull);
+
+      error = null;
+      await initialize(p);
+      expect(events.last.type, ProviderLifecycleEventType.PROVIDER_READY);
+      expect(own.calls, ['start']);
+      await p.shutdownProvider();
+    });
+
+    for (final stored in [<FeatureState>[], _bundle()]) {
+      final having = stored.isEmpty
+          ? 'an empty store'
+          : 'a store with features';
+
+      test('shut down while attaching $having, it never starts', () async {
+        final attaching = Completer<void>();
+        final store = _RecordingStore(stored, attaching.future);
+        final next = _RecordingStore([]);
+        final p = ownProvider([store, next]);
+        final events = <ProviderLifecycleEventType>[];
+        p.providerEvents.listen((e) => events.add(e.type));
+
+        final initialized = expectLater(
+          initialize(p),
+          failsWith(ErrorCode.PROVIDER_FATAL),
+        );
+        await pumpEventQueue();
+        await p.shutdownProvider();
+        attaching.complete();
+        await initialized;
+        expect(own.calls, isNot(contains('start')));
+        expect(store.connected, false);
+        expect(next.events, isNot(contains(startsWith('attach'))));
+        expect(events, [ProviderLifecycleEventType.PROVIDER_ERROR]);
+      });
+
+      test('shut down while starting with $having, it is closed', () async {
+        final starting = Completer<void>();
+        final store = _RecordingStore(stored);
+        final p = ownProvider([store], starting: starting.future);
+        final events = <ProviderLifecycleEventType>[];
+        p.providerEvents.listen((e) => events.add(e.type));
+
+        final initialized = expectLater(
+          initialize(p),
+          failsWith(ErrorCode.PROVIDER_FATAL),
+        );
+        await pumpEventQueue();
+        await p.shutdownProvider();
+        starting.complete();
+        await initialized;
+        expect(own.calls.last, 'close', reason: 'after it started');
+        expect(own.calls, contains('started'));
+        expect(store.connected, false);
+        expect(events, [ProviderLifecycleEventType.PROVIDER_ERROR]);
+      });
+    }
+  });
+
   test('an invalid initial context starts nothing', () async {
     final store = _RecordingStore([]);
     final p = provider('env/key', stores: [store]);
@@ -1051,6 +1378,142 @@ void main() {
     expect(store.events, isEmpty);
     expect(p.repository, isNull);
     expect(transport, isNull);
+  });
+
+  // conformance: bounded-waits
+  group('a server that accepts requests and never answers', () {
+    late HttpServer silent;
+    var answering = false;
+    var requests = 0;
+
+    setUp(() async {
+      answering = false;
+      requests = 0;
+      silent = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      silent.listen((request) async {
+        requests++;
+        if (!answering) return;
+        request.response
+          ..headers.contentType = ContentType.json
+          ..write(
+            jsonEncode([
+              {
+                'id': 'env',
+                'features': [for (final f in _bundle()) f.toJson()],
+              },
+            ]),
+          );
+        await request.response.close();
+      });
+    });
+    tearDown(() => silent.close(force: true));
+
+    FeatureHubProvider polling(FeatureHubUpdateMode mode) => FeatureHubProvider(
+      environment: const {},
+      host: 'http://127.0.0.1:${silent.port}',
+      apiKey: 'env/key*secret',
+      mode: mode,
+      pollInterval: const Duration(milliseconds: 20),
+      waitForReady: const Duration(milliseconds: 200),
+    );
+
+    setUpAll(() => minPollingInterval = const Duration(milliseconds: 1));
+    tearDownAll(() => minPollingInterval = defaultMinPollingInterval);
+
+    for (final mode in [
+      FeatureHubUpdateMode.activePolling,
+      FeatureHubUpdateMode.passivePolling,
+    ]) {
+      test('initialization fails after waitForReady (${mode.name})', () async {
+        final p = polling(mode);
+        final watch = Stopwatch()..start();
+        await expectLater(
+          p
+              .initializeProvider(const EvaluationContext(attributes: {}))
+              .timeout(const Duration(seconds: 2)),
+          throwsA(
+            isA<ProviderException>().having(
+              (e) => e.code,
+              'code',
+              ErrorCode.GENERAL,
+            ),
+          ),
+        );
+        expect(watch.elapsedMilliseconds, inInclusiveRange(190, 1000));
+        await p.shutdownProvider();
+      });
+    }
+
+    test('a passive resolution gives the held value', () async {
+      answering = true;
+      final p = polling(FeatureHubUpdateMode.passivePolling);
+      await p.initializeProvider(const EvaluationContext(attributes: {}));
+      answering = false;
+      await Future<void>.delayed(const Duration(milliseconds: 30));
+
+      Future<(bool, int)> read() async {
+        final watch = Stopwatch()..start();
+        final flag = await p
+            .getBooleanFlag('flag', false)
+            .timeout(const Duration(seconds: 2));
+        return (flag.value, watch.elapsedMilliseconds);
+      }
+
+      final (first, waited) = await read();
+      expect(first, true);
+      expect(waited, inInclusiveRange(150, 1000));
+      // the request carries on, and has been waited for once
+      final (second, again) = await read();
+      expect(second, true);
+      expect(again, lessThan(100));
+      expect(requests, 2);
+      await p.shutdownProvider();
+    });
+  });
+
+  // conformance: feature-snapshot-protocol.yaml store-refuses-sent-context
+  for (final sent in [true, false]) {
+    test('a snapshot store ${sent ? 'refuses' : 'attaches to'} a featuresUrl '
+        'with sendContext $sent', () async {
+      final store = FeatureSnapshotStore();
+      final p = FeatureHubProvider(
+        environment: const {},
+        featuresUrl: 'http://127.0.0.1:9/features',
+        sendContext: sent,
+        pollInterval: Duration.zero,
+        waitForReady: const Duration(seconds: 1),
+        stores: [store],
+        transportFactory: (target) =>
+            _FakeTransport(target.repository, _bundle),
+      );
+      await p.initializeProvider(
+        const EvaluationContext(attributes: {'targetingKey': 'ling'}),
+      );
+      await pumpEventQueue();
+      expect(store.connected, !sent);
+      if (sent) {
+        expect(store.featureSnapshot, throwsA(isA<FeatureSnapshotNotReady>()));
+      } else {
+        expect(store.featureSnapshot().snapshot.features, isNotEmpty);
+      }
+      await p.shutdownProvider();
+    });
+  }
+
+  test('stores are told of the context the features are for', () async {
+    for (final (key, sends, header) in [
+      ('env/key', true, 'userkey=orm'),
+      ('env/key*secret', false, null),
+    ]) {
+      final store = _SharedStore([]);
+      final p = provider(key, stores: [store]);
+      await p.initializeProvider(
+        const EvaluationContext(attributes: {'targetingKey': 'orm'}),
+      );
+      expect(store.target!.sendsContext, sends);
+      expect(store.target!.contextHeader, header);
+      await p.shutdownProvider();
+    }
   });
 
   test('resolutions before initialization are not ready', () async {
@@ -1142,13 +1605,66 @@ void main() {
 }
 
 /// A store that holds [stored] and records what it sees.
+/// A shared store that is given its features by the test.
+class _SharedStore extends _RecordingStore implements SharedFeatureStore {
+  FeatureStoreTarget? target;
+
+  _SharedStore(super.stored);
+
+  @override
+  Future<void> attach(FeatureStoreTarget target) {
+    this.target = target;
+    return super.attach(target);
+  }
+
+  void load(List<FeatureState> features) => target!.repository.notify(
+    SSEResultState.features,
+    features,
+    source: 'test-store',
+  );
+}
+
+/// A transport that throws [error], if any, when started; else it waits for
+/// [starting], if given, and has features.
+class _OwnTransport implements FeatureHubTransport {
+  final ClientFeatureRepository repository;
+  final Object? error;
+  final Future<void>? starting;
+  final calls = <String>[];
+
+  _OwnTransport(this.repository, this.error, this.starting);
+
+  @override
+  Future<void> start() async {
+    calls.add('start');
+    if (error case final error?) throw error;
+    if (starting case final starting?) {
+      await starting;
+      calls.add('started');
+    }
+    repository.notify(SSEResultState.features, _bundle());
+  }
+
+  @override
+  Future<void> contextChanged() async {}
+
+  @override
+  Future<void> refreshIfStale() async {}
+
+  @override
+  Future<void> close() async => calls.add('close');
+}
+
 class _RecordingStore implements FeatureStore {
   final List<FeatureState> stored;
   final events = <String>[];
   final updates = <RawFeatureUpdate>[];
   StreamSubscription<RawFeatureUpdate>? _sub;
 
-  _RecordingStore(this.stored);
+  /// Attaching waits for this first, if given.
+  final Future<void>? attaching;
+
+  _RecordingStore(this.stored, [this.attaching]);
 
   @override
   bool get connected => _sub != null;
@@ -1156,6 +1672,7 @@ class _RecordingStore implements FeatureStore {
   @override
   Future<void> attach(FeatureStoreTarget target) async {
     events.add('attach ${target.environmentId}');
+    if (attaching != null) await attaching;
     _sub = target.repository.rawFeatureUpdates.listen((u) {
       if (u.source != 'test-store') updates.add(u);
     });

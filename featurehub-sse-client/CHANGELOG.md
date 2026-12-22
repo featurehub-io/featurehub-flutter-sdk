@@ -18,6 +18,10 @@
   in a row were (`consecutiveShortConnections`)
 - `EventSource.connect` takes an optional `readTimeout`: an open connection that receives nothing for that long is
   dropped as a network error and retried under the reconnect policy
+- the backoff no longer overflows after about 1000 failed attempts in a row, which stopped the reconnections for good;
+  with no `maxDelay` the longest wait is 24 days
+- `EventSource.keepLastEventId`: set it to false to reconnect without a `Last-Event-ID`, for a listener that could not
+  use an event and needs everything sent again
 * 1.4.0
 - requires Dart SDK 3.10 or later; upgraded dependencies (http ^1.5.0, collection, http_parser, logging)
 - removed use of http's private `encodingForCharset`, which newer http versions no longer provide

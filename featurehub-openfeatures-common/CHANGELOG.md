@@ -51,6 +51,22 @@ OpenFeature providers for Dart.
 * `shutdownFeatures()` resets catch and release, so the next environment's first features are not held back and nothing
   caught from the previous one is released into it. A feature removed (missing from a full set, or deleted) keeps its
   holder, which no longer exists and hears of the removal, and of the feature coming back
+* A removed feature's holder has no `type` and can be copied, and `featureUpdateStream` also emits when only a
+  feature's rollout strategies change its value for the context
+* The streaming listeners leave the API key out of what they log
+* A full set from FeatureHub (or your own server) replaces a feature that was deleted and made again with the same key,
+  whatever their versions; of two with the same key in one set, the highest version is taken. `notify` takes `replace`, for a store that is the only source of features
+* In catch and release mode a context change's features are applied at once, and discard the updates held back for the
+  previous context. `featureUpdateStream` also emits when a feature is locked or unlocked
+* A rollout strategy attribute with a type or conditional this SDK does not know never matches, rather than losing the
+  whole feature, and is passed on unchanged (`decodeFeatureState`)
+* A date or date-time that is not real (`2020-02-30`, `24:00`, `+99:99`) is not a date-time, rather than another date
+* After a streaming event that cannot be read, the next connection asks for every feature (`dart:io`)
+* `FeatureHubConnection.setContext` for a context whose request failed asks for it again (unless `askAgain` is false),
+  and `startAndWait` limits starting and the wait for features together. The snapshot client forgets its `ETag` when the
+  context changes
+* `SharedFeatureStore`, a store whose features processes share, and `FeatureStoreTarget.readOnly`: a server can get
+  its features from such a store alone
 * `FeatureStoreTarget` gains `sendsContext` and `contextHeader` (the context the provider starts with), and
   `FeatureStoreTarget.contextKey`, so a store can keep each context's features apart
 * `FeatureHubConnection` (and `FeatureHubTransportTarget`) take a `readTimeout` for streaming connections (`dart:io`);

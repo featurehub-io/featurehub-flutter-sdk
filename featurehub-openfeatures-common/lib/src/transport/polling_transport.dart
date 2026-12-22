@@ -50,6 +50,13 @@ abstract class PollingTransport implements FeatureHubTransport {
   /// makes no more).
   bool _requested = false;
 
+  bool _lastFailed = false;
+
+  /// True if the last request failed and no other is being made: a context
+  /// whose request it was is only asked for again when the application asks
+  /// (or by the next poll, if there is one).
+  bool get lastRequestFailed => _lastFailed && _inFlight == null;
+
   /// Throws an [ArgumentError] for a negative [interval], or one between zero
   /// and 5 seconds.
   PollingTransport(this.repository, this.interval, {required this.active}) {
@@ -86,9 +93,11 @@ abstract class PollingTransport implements FeatureHubTransport {
       _requested = true;
       try {
         await fetch(force: force);
+        _lastFailed = false;
         _retryAfter = null;
       } catch (e) {
         _log.fine('Fetching features failed: $e');
+        _lastFailed = true;
         if (!active && !_once) _retryAfter = DateTime.now().add(interval);
       }
     });

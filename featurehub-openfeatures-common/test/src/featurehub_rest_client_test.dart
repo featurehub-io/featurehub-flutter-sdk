@@ -133,5 +133,5 @@ void main() {
 
     repo.shutdown();
     await server.close(force: true);
-  });
+  }, testOn: 'vm');
 }

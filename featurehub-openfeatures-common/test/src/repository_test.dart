@@ -471,5 +471,24 @@ void main() {
         await sub.cancel();
       });
     }
+
+    test('a removed feature has no type, and can be copied', () async {
+      repo.notify(SSEResultState.features, [chago(1, 'tofu'), uni()]);
+      final holder = repo.feature('chago');
+      expect(holder.type, FeatureValueType.STRING);
+      final types = <FeatureValueType?>[];
+      final sub = holder.featureUpdateStream.listen((h) => types.add(h.type));
+      await Future<void>.delayed(Duration.zero);
+
+      repo.notify(SSEResultState.features, [uni()]);
+      await Future<void>.delayed(Duration.zero);
+      expect(types, [FeatureValueType.STRING, null]);
+      final copy = holder.copy();
+      expect(copy.exists, false);
+      expect(copy.value, isNull);
+      expect(repo.feature('never-sent').type, isNull);
+      expect(repo.feature('never-sent').copy().exists, false);
+      await sub.cancel();
+    });
   });
 }

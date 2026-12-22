@@ -181,8 +181,14 @@ class EventSource extends Stream<Event> {
   int _generation = 0;
 
   /// The last event ID received from the server (or supplied to [connect]),
-  /// sent as the `Last-Event-ID` header on reconnection. Empty if none.
-  String get lastEventId => _decoder.lastEventId;
+  /// sent as the `Last-Event-ID` header on reconnection. Empty if none, or
+  /// while [keepLastEventId] is false.
+  String get lastEventId => keepLastEventId ? _decoder.lastEventId : '';
+
+  /// False to send no `Last-Event-ID` on reconnection, whatever ids arrive,
+  /// until it is true again: for a listener that could not use an event, and
+  /// so needs the server to send everything again.
+  bool keepLastEventId = true;
 
   /// The number of consecutive reconnection attempts made since the last
   /// successful connection.
@@ -401,8 +407,8 @@ class EventSource extends Stream<Event> {
     var request = http.Request(_method, url);
     request.headers["Cache-Control"] = "no-cache";
     request.headers["Accept"] = "text/event-stream";
-    if (_decoder.lastEventId.isNotEmpty) {
-      request.headers["Last-Event-ID"] = _decoder.lastEventId;
+    if (lastEventId.isNotEmpty) {
+      request.headers["Last-Event-ID"] = lastEventId;
     }
     if (headers != null) {
       headers!.forEach((k, v) {

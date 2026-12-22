@@ -39,6 +39,7 @@ class ProviderStateTracker {
   final _subscriptions = <StreamSubscription<Object?>>[];
   Map<String, int> _versions;
   bool _stale = false;
+  bool _contextLate = false;
 
   /// Starts tracking; call once the repository is ready. Events are
   /// delivered asynchronously, so a provider's READY comes first even if the
@@ -65,8 +66,21 @@ class ProviderStateTracker {
         // applied changes only: in catch and release mode, caught updates are
         // announced when they are released
         repository.featuresChangedStream.listen((_) => _changed()),
+      )
+      ..add(
+        // a late context's features may differ in nothing at all
+        repository.readynessStream.listen((_) {
+          if (_contextLate) _changed();
+        }),
       );
   }
+
+  /// True after a context change timed out (set by a provider whose
+  /// application waits for the change): when its features do arrive, every
+  /// flag is reported as changed, though no version may have, as the
+  /// application has shown defaults since. Set it to false when another
+  /// change starts.
+  set contextLate(bool late) => _contextLate = late;
 
   /// True once the provider has gone stale: its source has stopped for good.
   bool get stale => _stale;
@@ -83,7 +97,10 @@ class ProviderStateTracker {
 
   void _changed() {
     final versions = _currentVersions(repository);
+    final late = _contextLate && repository.readyness == Readyness.Ready;
+    if (late) _contextLate = false;
     final changed = <String>{
+      if (late) ...versions.keys,
       for (final e in versions.entries)
         if (_versions[e.key] != e.value) e.key,
       for (final key in _versions.keys)

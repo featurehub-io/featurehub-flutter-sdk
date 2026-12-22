@@ -52,7 +52,9 @@ final enabled = api.getClient().getBooleanValue('new-checkout', false);
   context. Flags read while it is in progress return the previous context's
   values with the reason `STALE`; once `waitForReady` has passed without
   the new context's features, they return the default value with
-  `providerNotReady` until the features arrive. Where the context switches
+  `providerNotReady` until the features arrive, which is reported as
+  `configurationChanged` for every flag. Setting the same context again after
+  its request failed makes another. Where the context switches
   often, or between users, you must use a client-evaluated key.
 - **Client-evaluated keys** (containing `*`) deliver every feature's rollout
   strategies, which are evaluated locally, so a context change needs no
@@ -126,7 +128,8 @@ held-back updates flow through and the app updates.
 
 While `catchAndReleaseMode` is on, the provider keeps receiving updates from
 FeatureHub but holds them back: flags keep resolving to their current values
-until `release()` is called. The repository's `newFeatureStateAvailableStream`
+until `release()` is called. A context change is not held back: its features apply
+at once, replacing any updates held for the previous context. The repository's `newFeatureStateAvailableStream`
 emits when an update has been caught, which is the moment to show the banner:
 
 ```dart

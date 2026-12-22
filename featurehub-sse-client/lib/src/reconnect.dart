@@ -3,6 +3,7 @@ library;
 import "dart:math" as math;
 
 import "event.dart";
+import "limits.dart";
 
 /// Controls how an `EventSource` reconnects after its connection is lost or a
 /// connection attempt fails.
@@ -67,14 +68,17 @@ class ReconnectPolicy {
   /// The delay to wait before reconnection [attempt] (1-based).
   ///
   /// [base] is the delay for this kind of failure (see [delay] and
-  /// [serverErrorDelay]).
+  /// [serverErrorDelay]). Never more than [maxDelay], or 24 days without one.
   Duration delayFor(int attempt, Duration base) {
-    final factor = math.pow(backoffMultiplier, attempt - 1);
-    var result = Duration(microseconds: (base.inMicroseconds * factor).round());
-    if (maxDelay != null && result > maxDelay!) {
-      result = maxDelay!;
-    }
-    return result;
+    if (base == Duration.zero) return base;
+    final limit = maxDelay ?? maxTimerDelay;
+    // a double: after enough attempts it is infinite, so it is compared with
+    // the limit before it is made a Duration
+    final micros =
+        base.inMicroseconds * math.pow(backoffMultiplier, attempt - 1);
+    return micros < limit.inMicroseconds
+        ? Duration(microseconds: micros.round())
+        : limit;
   }
 }
 

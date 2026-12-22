@@ -520,6 +520,100 @@ void main() {
       },
     );
 
+    // conformance: late-context-features-event
+    group("a new context's features", () {
+      late FeatureHubProvider p;
+      late List<(ProviderEventType, List<String>)> events;
+
+      setUp(() async {
+        await api.setEvaluationContextAndWait(
+          EvaluationContext(targetingKey: 'ling'),
+        );
+        p = provider('env/key', waitForReady: const Duration(milliseconds: 50));
+        await api.setProviderAndWait(p);
+        events = [];
+        final sub = p.events.listen(
+          (e) => events.add((e.type, e.flagsChanged)),
+        );
+        addTearDown(sub.cancel);
+      });
+
+      Future<void> change(String user) => api.setEvaluationContextAndWait(
+        EvaluationContext(targetingKey: user),
+      );
+
+      test('arriving after the change timed out are announced, once', () async {
+        final arrived = Completer<void>();
+        transport!.hold = arrived.future;
+        await change('orm');
+        expect(events.map((e) => e.$1), [
+          ProviderEventType.reconciling,
+          ProviderEventType.contextChanged,
+        ]);
+        events.clear();
+
+        arrived.complete();
+        await pumpEventQueue();
+        expect(events.single.$1, ProviderEventType.configurationChanged);
+        expect(
+          events.single.$2,
+          unorderedEquals([for (final f in bundle()) f.key]),
+        );
+        expect(api.getClient().getStringValue('who', ''), 'orm');
+
+        // told once: the same features again are no change
+        p.repository!.notify(SSEResultState.features, bundle('userkey=orm'));
+        await pumpEventQueue();
+        expect(events, hasLength(1));
+      });
+
+      test('also when a version has changed too', () async {
+        final arrived = Completer<void>();
+        transport!.hold = arrived.future;
+        await change('orm');
+        events.clear();
+        p.repository!.contextChanging();
+        final features = bundle('userkey=orm')
+          ..removeWhere((f) => f.key == 'empty')
+          ..firstWhere((f) => f.key == 'limit').version = 2;
+        p.repository!.notify(SSEResultState.features, features);
+        await pumpEventQueue();
+        expect(events.single.$1, ProviderEventType.configurationChanged);
+        // 'empty' has gone, which is a change too
+        expect(
+          events.single.$2,
+          unorderedEquals([for (final f in bundle()) f.key]),
+        );
+        arrived.complete();
+      });
+
+      test('arriving in time are not', () async {
+        await change('orm');
+        await pumpEventQueue();
+        expect(events.map((e) => e.$1), [
+          ProviderEventType.reconciling,
+          ProviderEventType.contextChanged,
+        ]);
+      });
+
+      test('nor when a later change has its features in time', () async {
+        final arrived = Completer<void>();
+        transport!.hold = arrived.future;
+        await change('orm');
+        transport!.hold = null;
+        await change('fiona');
+        await pumpEventQueue();
+        expect(events.map((e) => e.$1), [
+          ProviderEventType.reconciling,
+          ProviderEventType.contextChanged,
+          ProviderEventType.reconciling,
+          ProviderEventType.contextChanged,
+        ]);
+        expect(api.getClient().getStringValue('who', ''), 'fiona');
+        arrived.complete();
+      });
+    });
+
     test('an invalid context is an error', () async {
       final p = provider('env/key');
       await api.setProviderAndWait(p);
@@ -557,6 +651,114 @@ void main() {
     expect(store.events, ['attach env', 'close']);
   });
 
+  group('with a transport of your own that is slow or broken', () {
+    late _OwnTransport own;
+
+    // conformance: bounded-waits
+    test('one whose start never returns fails after waitForReady', () async {
+      final p = FeatureHubProvider(
+        waitForReady: const Duration(milliseconds: 100),
+        transportFactory: (target) => own = _OwnTransport(
+          target.repository,
+          null,
+          Completer<void>().future,
+        ),
+      );
+      final events = <ProviderEvent>[];
+      p.events.listen(events.add);
+      await p
+          .initialize(EvaluationContext(targetingKey: 'orm'))
+          .timeout(const Duration(seconds: 2));
+      expect(events.single.type, ProviderEventType.error);
+      expect(events.single.errorCode, ErrorCode.general);
+      expect(own.calls, ['start', 'close']);
+    });
+
+    test('one that cannot start fails initialization, and is closed; the '
+        'provider can be initialized again', () async {
+      final store = _RecordingStore([]);
+      Object? error = StateError('no route to kwong');
+      final p = FeatureHubProvider(
+        stores: [store],
+        transportFactory: (target) =>
+            own = _OwnTransport(target.repository, error, null),
+      );
+      final events = <ProviderEvent>[];
+      p.events.listen(events.add);
+
+      await p.initialize(EvaluationContext(targetingKey: 'orm'));
+      expect(events.single.type, ProviderEventType.error);
+      expect(events.single.errorCode, ErrorCode.general);
+      expect(events.single.message, contains('no route to kwong'));
+      expect(own.calls, ['start', 'close']);
+      expect(store.events, [startsWith('attach'), 'close']);
+      expect(p.repository, isNull);
+
+      error = null;
+      await p.initialize(EvaluationContext(targetingKey: 'orm'));
+      expect(events.last.type, ProviderEventType.ready);
+      expect(own.calls, ['start']);
+      await p.shutdown();
+    });
+
+    for (final stored in [<FeatureState>[], bundle()]) {
+      final having = stored.isEmpty
+          ? 'an empty store'
+          : 'a store with features';
+
+      test('shut down while attaching $having, it never starts', () async {
+        final attaching = Completer<void>();
+        final store = _RecordingStore(stored, attaching.future);
+        final next = _RecordingStore([]);
+        final p = FeatureHubProvider(
+          stores: [store, next],
+          waitForReady: const Duration(milliseconds: 100),
+          transportFactory: (target) =>
+              own = _OwnTransport(target.repository, null, null),
+        );
+        final events = <ProviderEventType>[];
+        p.events.listen((e) => events.add(e.type));
+
+        final initialized = p.initialize(
+          EvaluationContext(targetingKey: 'orm'),
+        );
+        await pumpEventQueue();
+        await p.shutdown();
+        attaching.complete();
+        await initialized;
+        expect(own.calls, isNot(contains('start')));
+        expect(store.connected, false);
+        expect(next.events, isNot(contains(startsWith('attach'))));
+        expect(events, [ProviderEventType.error]);
+      });
+
+      test('shut down while starting with $having, it is closed', () async {
+        final starting = Completer<void>();
+        final store = _RecordingStore(stored);
+        final p = FeatureHubProvider(
+          stores: [store],
+          waitForReady: const Duration(milliseconds: 100),
+          transportFactory: (target) =>
+              own = _OwnTransport(target.repository, null, starting.future),
+        );
+        final events = <ProviderEventType>[];
+        p.events.listen((e) => events.add(e.type));
+
+        final initialized = p.initialize(
+          EvaluationContext(targetingKey: 'orm'),
+        );
+        await pumpEventQueue();
+        await p.shutdown();
+        starting.complete();
+        await initialized;
+        expect(own.calls, contains('started'));
+        expect(own.calls.last, 'close', reason: 'after it started');
+        expect(store.connected, false);
+        expect(events, [ProviderEventType.error]);
+      });
+    }
+  });
+
   test('an invalid initial context starts nothing', () async {
     final store = _RecordingStore([]);
     final p = provider('env/key', stores: [store]);
@@ -584,13 +786,47 @@ void main() {
 }
 
 /// A store that holds [stored] and records what it sees.
+/// A transport that throws [error], if any, when started; else it waits for
+/// [starting], if given, and has features.
+class _OwnTransport implements fh.FeatureHubTransport {
+  final fh.ClientFeatureRepository repository;
+  final Object? error;
+  final Future<void>? starting;
+  final calls = <String>[];
+
+  _OwnTransport(this.repository, this.error, this.starting);
+
+  @override
+  Future<void> start() async {
+    calls.add('start');
+    if (error case final error?) throw error;
+    if (starting case final starting?) {
+      await starting;
+      calls.add('started');
+    }
+    repository.notify(SSEResultState.features, bundle());
+  }
+
+  @override
+  Future<void> contextChanged() async {}
+
+  @override
+  Future<void> refreshIfStale() async {}
+
+  @override
+  Future<void> close() async => calls.add('close');
+}
+
 class _RecordingStore implements fh.FeatureStore {
   final List<FeatureState> stored;
   final events = <String>[];
   final updates = <fh.RawFeatureUpdate>[];
   StreamSubscription<fh.RawFeatureUpdate>? _sub;
 
-  _RecordingStore(this.stored);
+  /// Attaching waits for this first, if given.
+  final Future<void>? attaching;
+
+  _RecordingStore(this.stored, [this.attaching]);
 
   @override
   bool get connected => _sub != null;
@@ -598,6 +834,7 @@ class _RecordingStore implements fh.FeatureStore {
   @override
   Future<void> attach(fh.FeatureStoreTarget target) async {
     events.add('attach ${target.environmentId}');
+    if (attaching != null) await attaching;
     _sub = target.repository.rawFeatureUpdates.listen((u) {
       if (u.source != 'test-store') updates.add(u);
     });

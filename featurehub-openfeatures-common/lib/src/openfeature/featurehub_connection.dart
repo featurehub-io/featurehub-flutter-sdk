@@ -4,6 +4,7 @@ import 'package:dio/dio.dart';
 import 'package:featurehub_sse_client/featurehub_sse_client.dart'
     show ReconnectPolicy;
 import 'package:http/http.dart' as http;
+import 'package:logging/logging.dart';
 import 'package:rxdart/rxdart.dart';
 
 import '../repository.dart';
@@ -12,8 +13,11 @@ import '../transport/featurehub_polling_transport.dart';
 import '../transport/featurehub_sse_transport.dart';
 import '../transport/featurehub_transport.dart';
 import '../transport/polling_limits.dart';
+import '../transport/polling_transport.dart';
 import '../transport/snapshot_transport.dart';
 import 'context_mapper.dart';
+
+final _log = Logger('featurehub_connection');
 
 /// A connection that keeps a [ClientFeatureRepository] up to date, through a
 /// [FeatureHubTransport]:
@@ -76,6 +80,8 @@ class FeatureHubConnection {
   String? _heldHeader;
   StreamSubscription<Readyness>? _held;
   DateTime? _contextChangedAt;
+  int _contextRequests = 0;
+  bool _contextRequestErred = false;
   bool _started = false;
 
   /// [connectTimeout] limits how long establishing a connection may take
@@ -227,6 +233,29 @@ class FeatureHubConnection {
     await _transport.start();
   }
 
+  /// [start]s, then waits until the repository has features or has failed, for
+  /// at most [timeout] in all: a transport whose [start] waits for a server
+  /// that never answers does not lengthen it. Returns the readiness at that
+  /// point. Throws if the transport cannot start.
+  Future<Readyness> startAndWait(
+    Duration timeout, {
+    MappedContext? context,
+  }) async {
+    final watch = Stopwatch()..start();
+    final started = start(context: context);
+    var timedOut = false;
+    await started.timeout(timeout, onTimeout: () => timedOut = true);
+    if (timedOut) {
+      // (the caller has gone: only the log can say it failed after all)
+      started.catchError((Object e, StackTrace s) {
+        _log.warning('$sourceDescription did not start', e, s);
+      }).ignore();
+      return repository.readyness;
+    }
+    final left = timeout - watch.elapsed;
+    return waitForReady(left.isNegative ? Duration.zero : left);
+  }
+
   /// Waits until the repository has features (readiness [Readyness.Ready],
   /// or [Readyness.Stale] if the source stopped for good with them) or has
   /// failed, for at most [timeout]. Returns the readiness at that point.
@@ -293,13 +322,20 @@ class FeatureHubConnection {
   /// [Readyness.Stale]: the old context's features are still held, but they
   /// are not the new context's. The new context's features make it
   /// [Readyness.Ready]. Called again for the context whose features are still
-  /// awaited, it waits again (for at most [timeout]). It stops waiting if
+  /// awaited, it waits again (for at most [timeout]), and if their request
+  /// has failed asks for them again, unless [askAgain] is false (for a caller
+  /// that is not the application asking: a flag being resolved). It stops
+  /// waiting if
   /// the source stops for good meanwhile. Once the source has stopped for
   /// good ([ClientFeatureRepository.connectionFailed],
   /// [ClientFeatureRepository.environmentStale]) nothing can be fetched: it
   /// only records the context, and the last features are kept for the
   /// context they belong to ([contextUnavailable] for any other).
-  Future<Readyness> setContext(MappedContext context, Duration timeout) async {
+  Future<Readyness> setContext(
+    MappedContext context,
+    Duration timeout, {
+    bool askAgain = true,
+  }) async {
     if (clientEvaluated) return repository.readyness;
     final header = context.header;
     if (repository.connectionFailed || repository.environmentStale) {
@@ -308,10 +344,12 @@ class FeatureHubConnection {
     }
 
     if (header == _contextHeader) {
+      if (!contextChangePending) return repository.readyness;
       // still waiting for this context's features: wait again
-      return contextChangePending
-          ? _contextArrived(timeout)
-          : repository.readyness;
+      final arrived = _contextArrived(timeout);
+      return askAgain && _contextRequestFailed
+          ? _askForContext(arrived)
+          : arrived;
     }
     _contextHeader = header;
     _contextChangedAt = DateTime.now();
@@ -322,18 +360,36 @@ class FeatureHubConnection {
 
     context.applyTo(repository.clientContext);
     repository.clientContext.build();
+    return _askForContext(refreshed);
+  }
+
+  /// Has the transport fetch the context's features, and waits for them to
+  /// have [arrived].
+  Future<Readyness> _askForContext(Future<Readyness> arrived) async {
     // a transport may only return once it has the features (a poll): the
-    // wait is still bounded by [timeout]
-    final changed = _transport.contextChanged();
+    // wait is still bounded
+    final request = ++_contextRequests;
+    _contextRequestErred = false;
+    final changed = _transport.contextChanged().catchError((Object e, s) {
+      if (request == _contextRequests) _contextRequestErred = true;
+      Error.throwWithStackTrace(e, s as StackTrace);
+    });
     try {
-      await Future.any<Object?>([changed, refreshed]);
+      await Future.any<Object?>([changed, arrived]);
     } finally {
       // an error once the wait is over is not this call's
       changed.ignore();
     }
-
-    return refreshed;
+    return arrived;
   }
+
+  /// True if the context's features were asked for and will not come: a poll
+  /// that failed, or a transport of the application's own that threw. (A
+  /// stream reconnects by itself.)
+  bool get _contextRequestFailed => switch (_transport) {
+    final PollingTransport polling => polling.lastRequestFailed,
+    _ => _contextRequestErred,
+  };
 
   /// The readiness once the context's features arrive or the source stops
   /// for good, or after [timeout].

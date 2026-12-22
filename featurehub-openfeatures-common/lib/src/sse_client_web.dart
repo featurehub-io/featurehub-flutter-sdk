@@ -165,7 +165,7 @@ class EventSourceRepositoryListener {
   void _connect() {
     if (_closed) return;
     final url = connectionUrl;
-    _log.fine('Connecting to $url');
+    _log.fine('Connecting to ${withoutApiKey(url, _apiKey)}');
 
     final es = web.EventSource(url);
     _es = es;

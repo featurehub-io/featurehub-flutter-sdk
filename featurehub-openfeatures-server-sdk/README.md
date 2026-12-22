@@ -90,7 +90,9 @@ return Response.ok(
   (answer 400).
 - **It needs a client-evaluated key.** With a server-evaluated key FeatureHub
   evaluates the features for this server's own context, so every client
-  would get its values: the store refuses to attach, and is never ready.
+  would get its values: the store refuses to attach, and is never ready. The
+  same goes for a `featuresUrl` or your own transport with `sendContext`:
+  set it to false.
 
 The repository's `Dockerfile` builds the example into an image (build it from
 the repository root), with `/health/liveness` and `/health/readiness` for
@@ -161,6 +163,11 @@ single-user process only.
 
 With no host, API key or `featuresUrl`, the provider gets its features from
 its `stores` alone (it needs at least one, or the constructor throws).
+
+`FeatureHubProvider.readOnly` gets the features of an environment from a store
+that processes share, such as Redis, without connecting to FeatureHub. Another
+process must keep that store up to date. See the
+[Redis store's README](../featurehub-openfeatures-store-redis/README.md#read-only-features-from-redis-alone).
 
 ## API keys
 
@@ -267,7 +274,7 @@ properties (`FeatureState.fp`) when it has any.
 | `apiKey` | `FEATUREHUB_CLIENT_API_KEY`, then `FEATUREHUB_SERVER_API_KEY` | |
 | `mode` | `FEATUREHUB_CONNECT_TYPE`; otherwise `activePolling` if there is a poll interval (or a `featuresUrl`), and `streaming` for any key | `streaming` (FeatureHub only), `activePolling` (every `pollInterval`) or `passivePolling` (fetch on resolution once older than `pollInterval`) |
 | `pollInterval` | `FEATUREHUB_CONNECT_INTERVAL`, otherwise none | required for `activePolling` and `passivePolling`. 0 polls once, at start-up, and never again (a context change still fetches); anything else must be at least 5 seconds (an `ArgumentError`), and a FeatureHub `Cache-Control: max-age` below that is raised to it |
-| `waitForReady` | 10s | how long initialization waits for features, and, for a server-evaluated key, how long each resolution waits for a new context's features |
+| `waitForReady` | 10s | how long initialization may take; for a server-evaluated key, how long each resolution waits for a new context's features; and with `passivePolling`, how long a resolution waits for a refresh before using the features held |
 | `reconnectPolicy` | `defaultReconnectPolicy`, with any delays and multiplier the `FEATUREHUB_SSE_` variables set: 3s after a network error, 30s after a 5xx (or an invalid 1xx or 3xx), doubling with each consecutive failure up to 5 minutes; a 200 that is not an event stream (e.g. a proxy's HTML page) is retried as a network error; every wait is at least 100ms, and a server's `retry:` at least 1s; consecutive failures are counted until FeatureHub sends an event (a `bye` included, as FeatureHub ends quiet connections with one), not just until a connection opens, so a server that drops every connection still backs off and uses up `maxAttempts`; a connection that ends within 10 seconds of its request is a failure whatever it sent (typically a cache in front of FeatureHub replaying a closed stream), and three in a row are logged as a warning; a 4xx, 429 included, stops for good. Any stop for good (also an unretried status, or running out of `maxAttempts`) is a failure: before any features the provider fails to initialize, after them it goes `stale` | streaming reconnection; set any value with your own `ReconnectPolicy(delay:, serverErrorDelay:, backoffMultiplier:, maxDelay:, maxAttempts:)` (see `featurehub_sse_client`) |
 | `connectTimeout` | `FEATUREHUB_SSE_CONNECT_TIMEOUT` when streaming, otherwise none | how long establishing an HTTP connection may take |
 | `readTimeout` | `FEATUREHUB_SSE_READ_TIMEOUT` when streaming, otherwise none | how long an open streaming connection may go without data before it is dropped and reconnected; FeatureHub may send nothing for up to 5 minutes, so a shorter one is warned about |

@@ -27,6 +27,7 @@ export 'package:featurehub_openfeatures_common/featurehub_openfeatures_common.da
         FeatureSnapshot,
         FeatureStore,
         FeatureStoreTarget,
+        SharedFeatureStore,
         ValueInterceptor,
         ValueMatch,
         InvalidContextException,

@@ -1,5 +1,6 @@
 import 'package:featurehub_client_api/api.dart';
 
+import '../feature_decoding.dart';
 import 'js_compat.dart';
 import 'matchers.dart';
 import 'murmur3.dart';
@@ -172,6 +173,9 @@ class ApplyFeature {
 
   bool _matchAttribute(StrategyContext context, FeatureRolloutStrategy rsi) {
     for (final attr in rsi.attributes) {
+      // a type or conditional added since: never matches (matchers.unknown)
+      if (attr is UnknownStrategyAttribute) return false;
+
       Object? suppliedValues = context.getAttr(attr.fieldName);
 
       if (suppliedValues == null ||

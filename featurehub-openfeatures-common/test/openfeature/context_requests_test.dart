@@ -1,0 +1,217 @@
+// A context change's requests (featurehub-protocol.yaml 1.6.0
+// polling_transport.context_changed, feature-snapshot-protocol.yaml 2.2.0
+// client-etag-context-change).
+@TestOn('vm')
+library;
+
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:featurehub_client_api/api.dart';
+import 'package:featurehub_openfeatures_common/featurehub_openfeatures_common.dart';
+import 'package:test/test.dart';
+
+const _wait = Duration(seconds: 2);
+MappedContext _context(String user) =>
+    mapEvaluationContext({'targetingKey': user});
+
+void main() {
+  late HttpServer server;
+  late List<({String user, String? ifNoneMatch})> requests;
+
+  /// The users whose requests fail.
+  late Set<String> failing;
+  Completer<void>? held;
+
+  setUp(() async {
+    requests = [];
+    failing = {};
+    held = null;
+    server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    server.listen((request) async {
+      final header = request.headers.value('x-featurehub');
+      final user =
+          header?.split('=').last ?? request.uri.queryParameters['userkey']!;
+      final ifNoneMatch = request.headers.value('if-none-match');
+      requests.add((user: user, ifNoneMatch: ifNoneMatch));
+      await held?.future;
+      final response = request.response;
+      if (failing.contains(user)) {
+        response.statusCode = 503;
+      } else if (ifNoneMatch == '"$user"') {
+        response.statusCode = 304;
+      } else {
+        final features = [
+          {
+            'id': 'w',
+            'key': 'who',
+            'version': 1,
+            'type': 'STRING',
+            'value': user,
+          },
+        ];
+        response.headers
+          ..contentType = ContentType.json
+          ..set('etag', '"$user"');
+        response.write(
+          jsonEncode(
+            header == null
+                ? {'features': features}
+                : [
+                    {'id': 'env', 'features': features},
+                  ],
+          ),
+        );
+      }
+      await response.close();
+    });
+  });
+  tearDown(() => server.close(force: true));
+
+  for (final own in [true, false]) {
+    group(own ? 'your own server' : 'FeatureHub', () {
+      late FeatureHubConnection connection;
+
+      Future<void> start([Duration interval = Duration.zero]) {
+        final url = 'http://127.0.0.1:${server.port}';
+        connection = own
+            ? FeatureHubConnection(
+                featuresUrl: '$url/features',
+                mode: FeatureHubUpdateMode.passivePolling,
+                pollInterval: interval,
+              )
+            : FeatureHubConnection(
+                host: url,
+                apiKey: 'env/key',
+                mode: FeatureHubUpdateMode.passivePolling,
+                pollInterval: interval,
+              );
+        return connection.start(context: _context('ling'));
+      }
+
+      tearDown(() => connection.close());
+
+      test('going back to the last context fetched loads its features '
+          'again', () async {
+        await start();
+        failing = {'orm'};
+        await connection.setContext(
+          _context('orm'),
+          const Duration(milliseconds: 100),
+        );
+        expect(connection.contextChangePending, true);
+        expect(
+          await connection.setContext(_context('ling'), _wait),
+          Readyness.Ready,
+        );
+        expect(connection.repository.getString('who'), 'ling');
+        expect(requests.last, (user: 'ling', ifNoneMatch: null));
+      });
+
+      test('going back before the other context was fetched', () async {
+        await start();
+        held = Completer();
+        // a refresh in flight, so the changes' requests wait for it
+        final away = connection.setContext(_context('orm'), _wait);
+        final back = connection.setContext(_context('ling'), _wait);
+        held!.complete();
+        held = null;
+        await Future.wait([away, back]);
+        expect(connection.repository.readyness, Readyness.Ready);
+        expect(connection.repository.getString('who'), 'ling');
+      });
+
+      test('asking for a context again after its request failed makes '
+          'another; nothing else does', () async {
+        await start();
+        failing = {'orm'};
+        await connection.setContext(
+          _context('orm'),
+          const Duration(milliseconds: 100),
+        );
+        expect(requests, hasLength(2));
+        await connection.refreshIfStale();
+        expect(requests, hasLength(2));
+        // a resolution only waits
+        await connection.setContext(
+          _context('orm'),
+          const Duration(milliseconds: 100),
+          askAgain: false,
+        );
+        expect(requests, hasLength(2));
+
+        failing = {};
+        expect(
+          await connection.setContext(_context('orm'), _wait),
+          Readyness.Ready,
+        );
+        expect(requests, hasLength(3));
+        expect(connection.repository.getString('who'), 'orm');
+        // its features have arrived: nothing to ask for
+        await connection.setContext(_context('orm'), _wait);
+        expect(requests, hasLength(3));
+      });
+
+      test('asking for it while its request is in flight waits for '
+          'that one', () async {
+        await start();
+        held = Completer();
+        final first = connection.setContext(_context('orm'), _wait);
+        var answered = false;
+        final second = connection
+            .setContext(_context('orm'), _wait)
+            .whenComplete(() => answered = true);
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+        expect(answered, false);
+        held!.complete();
+        expect(await Future.wait([first, second]), [
+          Readyness.Ready,
+          Readyness.Ready,
+        ]);
+        expect(requests, hasLength(2));
+      });
+    });
+  }
+
+  test('a transport of your own is asked again if its contextChanged '
+      'failed', () async {
+    late _FailingOnce transport;
+    final connection = FeatureHubConnection(
+      transportFactory: (target) => transport = _FailingOnce(target.repository),
+    );
+    await connection.start(context: _context('ling'));
+    await expectLater(
+      connection.setContext(_context('orm'), _wait),
+      throwsStateError,
+    );
+    expect(
+      await connection.setContext(_context('orm'), _wait),
+      Readyness.Ready,
+    );
+    expect(transport.asked, 2);
+  });
+}
+
+class _FailingOnce implements FeatureHubTransport {
+  final ClientFeatureRepository repository;
+  int asked = 0;
+
+  _FailingOnce(this.repository);
+
+  @override
+  Future<void> start() async =>
+      repository.notify(SSEResultState.features, const <Object>[]);
+
+  @override
+  Future<void> contextChanged() async {
+    if (++asked == 1) throw StateError('no route to kwong');
+    repository.notify(SSEResultState.features, const <Object>[]);
+  }
+
+  @override
+  Future<void> refreshIfStale() async {}
+
+  @override
+  Future<void> close() async {}
+}

@@ -140,6 +140,32 @@ void main() {
       expect(policy.delayFor(3, _ms * 100), _ms * 400);
       expect(policy.delayFor(4, _ms * 100), _ms * 500);
     });
+
+    test("backoff never overflows, however many attempts fail", () {
+      const policy = ReconnectPolicy(
+        backoffMultiplier: 2,
+        maxDelay: Duration(minutes: 5),
+      );
+      for (final attempt in [50, 1004, 5000]) {
+        expect(
+          policy.delayFor(attempt, const Duration(seconds: 3)),
+          const Duration(minutes: 5),
+          reason: "attempt $attempt",
+        );
+        expect(policy.delayFor(attempt, Duration.zero), Duration.zero);
+      }
+    });
+
+    test("backoff without a cap stays within what a timer can wait", () {
+      const policy = ReconnectPolicy(backoffMultiplier: 2);
+      for (final attempt in [50, 1004, 5000]) {
+        expect(
+          policy.delayFor(attempt, const Duration(seconds: 3)),
+          const Duration(days: 24),
+          reason: "attempt $attempt",
+        );
+      }
+    });
   });
 
   group("EventSource reconnection", () {

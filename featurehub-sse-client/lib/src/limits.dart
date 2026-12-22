@@ -17,3 +17,7 @@ Duration minServerRetryDelay = defaultMinServerRetryDelay;
 
 /// The default [minServerRetryDelay].
 const defaultMinServerRetryDelay = Duration(seconds: 1);
+
+/// The longest wait before a reconnection attempt when the policy sets no
+/// limit: a browser's timer fires at once for more than about 24.8 days.
+const maxTimerDelay = Duration(days: 24);

@@ -100,3 +100,12 @@ class EdgeHost {
     return '$base${base.endsWith('/') ? '' : '/'}features/$apiKey?$encoded';
   }
 }
+
+/// [text] (a URL, or an error naming one) with [apiKey] left out, for the
+/// logs: anyone holding the key can read the environment's features.
+String withoutApiKey(String text, String apiKey) => apiKey.isEmpty
+    ? text
+    : text
+          .replaceAll(apiKey, '<API key>')
+          .replaceAll(Uri.encodeFull(apiKey), '<API key>')
+          .replaceAll(Uri.encodeComponent(apiKey), '<API key>');

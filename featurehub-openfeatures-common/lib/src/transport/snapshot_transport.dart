@@ -83,6 +83,14 @@ class FeatureSnapshotClient {
   /// The `ETag` of the features last loaded.
   String? get etag => _etag;
 
+  /// Forgets the [etag], so the next request gets the features even if they
+  /// have not changed. A context change does this: the repository is waiting
+  /// for the features, and a 304 would not give it any.
+  void forgetEtag() {
+    _etag = null;
+    _etagUrl = null;
+  }
+
   /// The URL requested: [url], with the client context if [sendContext].
   Uri get requestUrl {
     if (!sendContext) return url;
@@ -101,7 +109,9 @@ class FeatureSnapshotClient {
     if (!force && started.isBefore(_nextRequest)) return;
 
     final uri = requestUrl;
-    final etag = uri == _etagUrl ? _etag : null;
+    // (for the context the features were fetched for, and no other since)
+    if (uri != _etagUrl) forgetEtag();
+    final etag = _etag;
 
     Future<Response<String>> fetch() => _dio.getUri<String>(
       uri,
@@ -203,6 +213,12 @@ class FeatureSnapshotTransport extends PollingTransport {
 
   @override
   Future<void> fetch({bool force = false}) => client.request(force: force);
+
+  @override
+  Future<void> contextChanged() {
+    client.forgetEtag();
+    return super.contextChanged();
+  }
 
   @override
   bool get isDead => client.isConnectionDead;

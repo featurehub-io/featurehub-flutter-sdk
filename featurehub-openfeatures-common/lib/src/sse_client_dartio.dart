@@ -12,6 +12,7 @@ import 'transport/featurehub_transport.dart'
         decodeFeatureHubEventData,
         defaultReconnectPolicy,
         featureHubConfigIsStale,
+        featureHubEventIsReadable,
         featureHubEventShowsConnectionWorks;
 import 'transport/streaming_limits.dart';
 import 'repository.dart';
@@ -161,7 +162,7 @@ class EventSourceRepositoryListener {
     if (_closed) return;
     final generation = _generation;
     final url = connectionUrl;
-    _log.fine('Connecting to $url');
+    _log.fine('Connecting to ${withoutApiKey(url, _apiKey)}');
 
     final eventStream = await connect(url);
     if (generation != _generation) {
@@ -196,7 +197,17 @@ class EventSourceRepositoryListener {
 
         final state = SSEResultStateExtension.fromJson(event.event);
         if (state != null) {
-          _repository.notify(state, decodeFeatureHubEventData(event.data));
+          final data = decodeFeatureHubEventData(event.data);
+          _repository.notify(state, data);
+          final readable = featureHubEventIsReadable(state, data);
+          if (!readable) {
+            // the change is lost: the next connection must send every
+            // feature, not only what follows this event
+            _log.warning('featurehub: ignoring an unreadable ${event.event}');
+            _es?.keepLastEventId = false;
+          } else if (state == SSEResultState.features) {
+            _es?.keepLastEventId = true;
+          }
         }
 
         if (state == SSEResultState.failure) {
@@ -209,7 +220,7 @@ class EventSourceRepositoryListener {
         // the event source has stopped for good (a 4xx, a status the policy
         // does not retry, or no attempts left): nothing will reconnect, so
         // it is a permanent failure, not a lost connection
-        _log.fine('error $e');
+        _log.fine('error ${withoutApiKey('$e', _apiKey)}');
         _repository.notify(SSEResultState.failure, null);
       },
       onDone: () {
