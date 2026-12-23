@@ -9,6 +9,7 @@ import 'package:openapi_dart_common/openapi.dart';
 import '../repository.dart';
 import 'api_keys.dart';
 import 'edge_request.dart';
+import 'exact_uri.dart';
 import 'featurehub_transport.dart';
 import 'polling_limits.dart';
 import 'polling_transport.dart';
@@ -112,13 +113,15 @@ class FeatureHubRestClient {
          ApiClient(
            basePath: host.base,
            apiClientDelegate: DioClientDelegate(
-             dio ??
-                 Dio(
-                   BaseOptions(
-                     connectTimeout: connectTimeout,
-                     receiveTimeout: requestTimeout,
+             ExactUriDio(
+               dio ??
+                   Dio(
+                     BaseOptions(
+                       connectTimeout: connectTimeout,
+                       receiveTimeout: requestTimeout,
+                     ),
                    ),
-                 ),
+             ),
            ),
          ),
        ),

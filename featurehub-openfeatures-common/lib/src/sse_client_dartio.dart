@@ -7,6 +7,7 @@ import 'package:logging/logging.dart';
 
 import 'transport/api_keys.dart';
 import 'transport/edge_request.dart';
+import 'transport/exact_uri.dart';
 import 'transport/featurehub_transport.dart'
     show
         decodeFeatureHubEventData,
@@ -250,7 +251,7 @@ class EventSourceRepositoryListener {
     // retried according to the reconnect policy rather than thrown
     final generation = _generation;
     final es = await EventSource.connect(
-      url,
+      exactUri(url),
       client: _client,
       openOnlyOnFirstListener: true,
       closeOnLastListener: true,

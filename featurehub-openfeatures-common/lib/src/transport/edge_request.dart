@@ -2,6 +2,8 @@ import 'dart:convert';
 
 import 'package:crypto/crypto.dart';
 
+import 'exact_uri.dart';
+
 /// The protocol generation this SDK speaks to FeatureHub Edge, sent as the
 /// `sdk_version` query parameter on every poll and streaming connection.
 ///
@@ -43,35 +45,31 @@ Map<String, String> withoutProtocolHeaders(Map<String, String> headers) => {
 /// ([base]) and the query string it carried ([query]), less any parameters
 /// the SDK sends itself.
 class EdgeHost {
-  /// The host without its query string, or a `/` at its end.
+  /// The host without its query string, a `/` at its end, or a `/features`
+  /// there (which each request adds).
   final String base;
 
   /// The host's own query string, sent as it is (not decoded and encoded
   /// again) before the SDK's parameters. Empty if it has none.
   final String query;
 
-  EdgeHost._(String base, this.query)
-    : base = base.replaceFirst(RegExp(r'/+$'), '');
+  EdgeHost._(String base, this.query) : base = _withoutFeatures(base);
 
-  /// Splits [host].
-  factory EdgeHost(String host) {
-    final at = host.indexOf('?');
-    if (at < 0) return EdgeHost._(host, '');
-    final query = host
-        .substring(at + 1)
-        .split('&')
-        .where((p) => p.isNotEmpty && !_sdkParameters.contains(_nameOf(p)));
-    return EdgeHost._(host.substring(0, at), query.join('&'));
+  static final _slashes = RegExp(r'/+$');
+
+  static String _withoutFeatures(String host) {
+    final base = host.replaceFirst(_slashes, '');
+    if (!base.endsWith('/features')) return base;
+    final before = base.substring(0, base.length - '/features'.length);
+    // (http://features is a server's name, not a path)
+    return before.endsWith(':/') ? base : before.replaceFirst(_slashes, '');
   }
 
-  /// The name of a query [parameter], decoded if it can be.
-  static String _nameOf(String parameter) {
-    final name = parameter.split('=').first;
-    try {
-      return Uri.decodeQueryComponent(name);
-    } on ArgumentError {
-      return name;
-    }
+  /// Splits [host], as every SDK does (featurehub-protocol.yaml
+  /// featurehub_edge.request_url.steps).
+  factory EdgeHost(String host) {
+    final (base, query) = splitUrl(host, without: _sdkParameters);
+    return EdgeHost._(base, query);
   }
 
   /// The streaming URL for [apiKey]:
@@ -93,13 +91,35 @@ class EdgeHost {
         MapEntry('xfeaturehub', xFeatureHubHeader),
     ];
     final encoded = params
-        .map(
-          (p) =>
-              '${Uri.encodeQueryComponent(p.key)}='
-              '${Uri.encodeQueryComponent(p.value)}',
-        )
+        .map((p) => '${p.key}=${queryEncode(p.value)}')
         .join('&');
     return '$base/features/$apiKey?${query.isEmpty ? '' : '$query&'}$encoded';
+  }
+}
+
+/// Splits [url] (less any fragment) at its first `?` into what is before it
+/// and its query string, which is as it was given but for the characters a
+/// query can't have ([validQuery]), its empty parts and the parameters named
+/// in [without].
+(String, String) splitUrl(String url, {required Set<String> without}) {
+  final text = url.split('#').first;
+  final at = text.indexOf('?');
+  if (at < 0) return (text, '');
+  final query = validQuery(
+    text.substring(at + 1),
+  ).split('&').where((p) => p.isNotEmpty && !without.contains(_nameOf(p)));
+  return (text.substring(0, at), query.join('&'));
+}
+
+/// The name of a query [parameter], decoded if it can be.
+String _nameOf(String parameter) {
+  final name = parameter.split('=').first;
+  try {
+    return Uri.decodeQueryComponent(name);
+  } on ArgumentError {
+    return name;
+  } on FormatException {
+    return name;
   }
 }
 

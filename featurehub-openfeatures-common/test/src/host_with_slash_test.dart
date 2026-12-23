@@ -17,4 +17,15 @@ void main() {
       );
     }
   });
+
+  test('a server named features keeps its name', () {
+    for (final host in [
+      'http://features',
+      'http://features/',
+      'http://features/features/',
+      'http://features/?team=kwong',
+    ]) {
+      expect(EdgeHost(host).base, 'http://features');
+    }
+  });
 }

@@ -83,8 +83,8 @@ await api.setProviderAndWait(
 ```
 
 - The context is sent as query parameters: `userkey` (OpenFeature's
-  `targetingKey`), then the other attributes. A list becomes a repeated
-  parameter.
+  `targetingKey`) and the other attributes, sorted by name. A list becomes a
+  repeated parameter.
 - The provider refreshes when a flag is read once the features are older
   than `pollInterval`, or with `mode: FeatureHubUpdateMode.activePolling`
   polls every `pollInterval`. Streaming isn't available. Each request
