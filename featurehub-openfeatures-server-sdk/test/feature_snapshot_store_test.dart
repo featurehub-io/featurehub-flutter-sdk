@@ -109,6 +109,49 @@ void main() {
     expect(served().strategies!.single.value, 'juad');
   });
 
+  for (final full in [true, false]) {
+    test('another store\'s copy from before a rename does not undo it '
+        '(${full ? 'a full set' : 'a single feature'})', () async {
+      final repository = ClientFeatureRepository();
+      addTearDown(repository.shutdown);
+      final store = FeatureSnapshotStore();
+      addTearDown(store.close);
+      await store.attach(FeatureStoreTarget(repository: repository));
+      FeatureState named(String key, {String id = 'ling', int version = 1}) =>
+          _f(id, version)..key = key;
+      Future<List<String>> keys() async {
+        await Future<void>.delayed(Duration.zero);
+        final served = store.featureSnapshot().snapshot;
+        return [for (final f in served.features) '${f.id} ${f.key}'];
+      }
+
+      // the store's own rename, before FeatureHub has answered
+      for (final key in ['fiona', 'chago']) {
+        repository.notify(SSEResultState.features, [
+          named(key),
+        ], source: 'a-store');
+        expect(await keys(), ['ling $key']);
+      }
+      repository.notify(SSEResultState.features, [named('tofu')]);
+      final outdated = named('chago');
+      if (full) {
+        repository.notify(SSEResultState.features, [
+          outdated,
+          named('tofu', id: 'orm', version: 5),
+        ], source: 'a-store');
+      } else {
+        repository.notify(SSEResultState.feature, outdated, source: 'a-store');
+      }
+      expect(await keys(), ['ling tofu']);
+      repository.notify(
+        SSEResultState.feature,
+        named('juad', version: 2),
+        source: 'a-store',
+      );
+      expect(await keys(), ['ling juad']);
+    });
+  }
+
   test('featuresSha matches the other SDKs', () {
     // computed by the TypeScript SDK
     expect(

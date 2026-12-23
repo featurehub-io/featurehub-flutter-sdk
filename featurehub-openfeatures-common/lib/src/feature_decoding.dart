@@ -41,6 +41,36 @@ bool sameFeature(FeatureState a, FeatureState b) =>
         a.type == b.type &&
         sameStrategies(a.strategies, b.strategies);
 
+/// A store's [features], with those whose key or type is out of date as they
+/// are in [known] (by id: what FeatureHub has sent). FeatureHub renames a
+/// feature, or changes its type, without giving it a new version, so a store
+/// may have it as it was: once FeatureHub has sent a full set, that must not
+/// undo the change.
+List<FeatureState> withoutOutdated(
+  List<FeatureState> features,
+  Map<String?, FeatureState> known,
+) {
+  // the keys of those renamed since. The store may still have a feature that
+  // had one of them before, and was deleted
+  final taken = <String, String>{};
+  final current = <FeatureState>[];
+  for (final f in features) {
+    final k = known[f.id];
+    if (k != null &&
+        k.version == f.version &&
+        (k.key != f.key || k.type != f.type)) {
+      if (k.key != f.key) taken[k.key] = k.id;
+      current.add(k);
+    } else {
+      current.add(f);
+    }
+  }
+  return [
+    for (final f in current)
+      if ((taken[f.key] ?? f.id) == f.id) f,
+  ];
+}
+
 /// True if [a] and [b] have the same content in the same order. Null and
 /// empty are both no strategies.
 bool sameStrategies(

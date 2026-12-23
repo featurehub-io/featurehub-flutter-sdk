@@ -266,8 +266,12 @@ class ClientFeatureRepository {
   /// source: on [release] each replaces another feature with its key.
   final Set<String> _caughtFromSource = {};
 
-  /// FeatureHub has sent a full set (see [_notOutdated]).
   bool _sourceSetReceived = false;
+
+  /// Whether FeatureHub (or a transport, and not a store) has sent a full set
+  /// for the current context: a store's features may then be out of date (see
+  /// [withoutOutdated]).
+  bool get sourceSetReceived => _sourceSetReceived;
 
   /// A context change is in progress: the next full set is its features.
   bool _contextChanging = false;
@@ -356,6 +360,8 @@ class ClientFeatureRepository {
   /// a store's, the source's first full set after it is applied at once too.
   void contextChanging() {
     if (_hasReceivedInitialState && !_stoppedForGood) _contextChanging = true;
+    // the features held are the last context's: a store's must replace them
+    _sourceSetReceived = false;
     if (_readynessState == Readyness.Ready) _setReadyness(Readyness.Stale);
   }
 
@@ -491,7 +497,9 @@ class ClientFeatureRepository {
               : _notOutdated(features);
           final applied = _onePerKey(current, highestVersion: fromSource);
           if (!_stoppedForGood) _fullSetsReceived++;
-          if (_contextChanging) {
+          // (whatever the versions: those held are the last context's)
+          final newContext = _contextChanging;
+          if (newContext) {
             // the new context's first features, from the source or a store:
             // as at the start, nothing is held back until the source's
             _contextChanging = false;
@@ -516,7 +524,7 @@ class ClientFeatureRepository {
             final updated = _apply(
               applied,
               fromSource: (_) => fromSource,
-              replace: replace,
+              replace: replace || newContext,
               // a full set: features missing from it no longer exist
               fullSetKeys: {for (final f in current) f.key},
             );
@@ -607,25 +615,15 @@ class ClientFeatureRepository {
     return [...byKey.values];
   }
 
-  /// A store's [features], with those whose key or type is out of date as they
-  /// are held (or held back). FeatureHub renames a feature, or changes its
-  /// type, without giving it a new version, so a store may have it as it was:
-  /// once FeatureHub has sent a full set, that must not undo the change.
-  List<FeatureState> _notOutdated(List<FeatureState> features) {
-    if (!_sourceSetReceived) return features;
-    final known = {
-      for (final f in featureStates) f.id: f,
-      ..._catchReleaseStates,
-    };
-    return [
-      for (final f in features)
-        if (known[f.id] case final k?
-            when k.version == f.version && (k.key != f.key || k.type != f.type))
-          k
-        else
-          f,
-    ];
-  }
+  /// A store's [features], with those that are out of date as they are held (or
+  /// held back) instead (see [withoutOutdated]).
+  List<FeatureState> _notOutdated(List<FeatureState> features) =>
+      _sourceSetReceived
+      ? withoutOutdated(features, {
+          for (final f in featureStates) f.id: f,
+          ..._catchReleaseStates,
+        })
+      : features;
 
   void _discardCaught() {
     _catchReleaseStates.clear();

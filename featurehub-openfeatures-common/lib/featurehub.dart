@@ -1,7 +1,12 @@
 export 'src/client_context.dart';
 export 'src/evaluated_feature.dart';
 export 'src/feature_decoding.dart'
-    show decodeFeatureState, decodeFeatureStates, sameFeature, sameStrategies;
+    show
+        decodeFeatureState,
+        decodeFeatureStates,
+        sameFeature,
+        sameStrategies,
+        withoutOutdated;
 export 'src/feature_snapshot.dart';
 export 'src/repository.dart';
 export 'src/sse_client.dart'

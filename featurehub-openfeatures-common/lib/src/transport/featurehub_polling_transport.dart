@@ -47,6 +47,10 @@ class FeatureHubRestClient {
   final String _hostQuery;
   final ClientFeatureRepository _repository;
   String? xFeatureHubHeader;
+
+  /// How many times the context has changed: a request made before a change is
+  /// for an earlier context, even if the context has changed back since.
+  int _changes = 0;
   bool _deadConnection = false;
   DateTime _cacheTimeout;
 
@@ -134,6 +138,7 @@ class FeatureHubRestClient {
     // applied locally, so the context is never sent to the server
     if (!_clientEvaluated) {
       _repository.clientContext.registerChangeHandler((header) async {
+        if (header != xFeatureHubHeader) _changes++;
         xFeatureHubHeader = header;
       });
     }
@@ -330,25 +335,25 @@ class FeatureHubRestClient {
   bool _loaded = false;
   String? _heldHeader;
 
-  /// The last request sent, and the context it was for.
-  ({String? header, Future<void> done})? _newest;
+  /// The last request sent, and the context it was for ([_changes]).
+  ({int context, Future<void> done})? _newest;
 
   /// Requests the features and, as long as the context has changed by the
   /// time they come, waits for the newest one's: from the request already
   /// made for it, or else from another.
   Future<void> _requestNewest(bool force) async {
-    var header = xFeatureHubHeader;
+    var context = _changes;
     var done = _send(force: force, direct: true);
     while (true) {
       try {
         await done;
       } catch (_) {
-        if (header == xFeatureHubHeader) rethrow;
+        if (context == _changes) rethrow;
       }
-      if (_deadConnection || header == xFeatureHubHeader) return;
-      header = xFeatureHubHeader;
+      if (_deadConnection || context == _changes) return;
+      context = _changes;
       final newest = _newest;
-      done = newest != null && newest.header == header
+      done = newest != null && newest.context == context
           ? newest.done
           : _send(force: true, direct: true);
     }
@@ -366,7 +371,7 @@ class FeatureHubRestClient {
       _repository.contextChanging();
     }
     final done = _fetch();
-    _newest = (header: xFeatureHubHeader, done: done);
+    _newest = (context: _changes, done: done);
     return done;
   }
 
@@ -374,6 +379,8 @@ class FeatureHubRestClient {
     _requestsMade++;
 
     final sentHeader = xFeatureHubHeader;
+    final context = _changes;
+    bool sameContext() => _changes == context;
     final options = sentHeader == null && headers.isEmpty
         ? null
         : (Options()
@@ -392,7 +399,7 @@ class FeatureHubRestClient {
     // the context changed while this was in flight: its features are the
     // previous context's, and the forced request the change made (queued
     // behind this one) brings the new context's
-    bool isCurrent() => !timedOut && xFeatureHubHeader == sentHeader;
+    bool isCurrent() => !timedOut && sameContext();
 
     Future<void> fetch() async {
       try {
@@ -417,7 +424,7 @@ class FeatureHubRestClient {
         if (!_isRejection(e.code)) rethrow;
         // (of an earlier context's request: the new one's finds out for
         // itself, as nothing of an earlier context's is used)
-        if (xFeatureHubHeader == sentHeader) _rejected(e.code);
+        if (sameContext()) _rejected(e.code);
       }
     }
 

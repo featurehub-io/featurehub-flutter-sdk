@@ -71,6 +71,10 @@ class FeatureSnapshotStore implements FeatureStore {
   /// The features by id, as delivered.
   final Map<String, FeatureState> _copy = {};
   bool _ready = false;
+
+  /// FeatureHub has sent a full set: another store's features may be out of
+  /// date.
+  bool _sourceSetReceived = false;
   String _shaInput = '';
 
   @override
@@ -96,6 +100,7 @@ class FeatureSnapshotStore implements FeatureStore {
     final repository = target.repository;
     _repository = repository;
     // a store attached before this one may already have loaded features
+    _sourceSetReceived = repository.sourceSetReceived;
     final held = repository.featureStates.toList();
     if (held.isNotEmpty) _replace(held);
     _subscription = repository.rawFeatureUpdates.listen(_update);
@@ -105,8 +110,10 @@ class FeatureSnapshotStore implements FeatureStore {
     if (update.source == snapshotStoreSource) return;
     switch (update) {
       case FeaturesReceived(:final features):
-        _replace(features);
-      case FeatureReceived(:final feature):
+        if (update.source == featureHubEdgeSource) _sourceSetReceived = true;
+        _replace(_current(features, update.source));
+      case FeatureReceived(feature: final received):
+        final feature = _current([received], update.source).single;
         final held = _copy[feature.id];
         if (held != null &&
             (held.version > feature.version || sameFeature(held, feature))) {
@@ -122,6 +129,13 @@ class FeatureSnapshotStore implements FeatureStore {
         if (_copy.length != before) _changed();
     }
   }
+
+  /// What the repository makes of [features]: the updates followed carry what
+  /// a store sent, whether or not the repository applied it.
+  List<FeatureState> _current(List<FeatureState> features, String source) =>
+      _sourceSetReceived && source != featureHubEdgeSource
+      ? withoutOutdated(features, _copy)
+      : features;
 
   void _replace(Iterable<FeatureState> features) {
     _copy
@@ -222,6 +236,7 @@ class FeatureSnapshotStore implements FeatureStore {
     _repository = null;
     _copy.clear();
     _ready = false;
+    _sourceSetReceived = false;
     _shaInput = '';
   }
 }

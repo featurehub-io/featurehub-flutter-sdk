@@ -71,8 +71,10 @@ OpenFeature providers for Dart.
 * A different lock, or different rollout strategies, at the same version are applied, and reported as a change
 * A renamed feature moves to its new key, by a single update as by a full set, though FeatureHub gives it no new
   version. Its old key then has no value, and a deletion finds it by its id under either key.
-  A store's copy from before a rename, or a change of type, does not undo it
-* A rejection (a 4xx) of a request for an earlier context no longer stops polling for the new one
+  A store's copy from before a rename, or a change of type, does not undo it (`withoutOutdated`)
+* The first features after a change of context replace all those of the last one, even at a lower version
+* A rejection (a 4xx) of a request for an earlier context no longer stops polling for the new one. Each change of
+  context counts (`ClientContext.changes`): after a change and one back, the first request is still for an earlier one
 * `FeatureHubTransportTarget.receiver`: a transport of your own can say which context its features are for, so that late
   ones are ignored. One that is sent the context should notify through it
 * `x-featurehub`, `If-None-Match` and `Last-Event-ID` set as default headers of your own `Dio` are not sent

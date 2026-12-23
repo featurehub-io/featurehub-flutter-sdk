@@ -53,6 +53,11 @@ class FeatureSnapshotClient {
   final Dio _dio;
   String? _etag;
   Uri? _etagUrl;
+
+  /// The context as it is now: each change counts, even one back to an earlier
+  /// context.
+  int get _context => sendContext ? repository.clientContext.changes : 0;
+  int _etagContext = 0;
   DateTime _nextRequest = DateTime.fromMillisecondsSinceEpoch(0);
   bool _dead = false;
 
@@ -130,7 +135,8 @@ class FeatureSnapshotClient {
 
     final uri = requestUrl;
     // (for the context the features were fetched for, and no other since)
-    if (uri != _etagUrl) forgetEtag();
+    final context = _context;
+    if (uri != _etagUrl || context != _etagContext) forgetEtag();
     final etag = _etag;
 
     Future<Response<String>> fetch() => _dio.getUri<String>(
@@ -150,7 +156,7 @@ class FeatureSnapshotClient {
     final response = await (limit == null ? fetch() : fetch().timeout(limit));
 
     // the context changed while waiting: these features are for the old one
-    if (requestUrl != uri) return;
+    if (requestUrl != uri || _context != context) return;
 
     final status = response.statusCode ?? 0;
     if (status == 304) {
@@ -166,6 +172,7 @@ class FeatureSnapshotClient {
       // the server's ETag; else the body's sha; with neither, none
       _etag = response.headers.value('etag') ?? (sha == null ? null : '"$sha"');
       _etagUrl = uri;
+      _etagContext = context;
       _nextRequest = started.add(interval);
       return;
     }

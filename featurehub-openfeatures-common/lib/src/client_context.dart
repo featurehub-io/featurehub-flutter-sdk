@@ -10,6 +10,13 @@ typedef ClientContextChangedHandler = Future<void> Function(String? header);
 class ClientContext implements StrategyContext {
   final Map<String, List<String>> _attributes = <String, List<String>>{};
   final _handlers = <ClientContextChangedHandler>[];
+  String? _built;
+  int _changes = 0;
+
+  /// How many times [build] has found the context changed. What was asked for
+  /// at an earlier count is for an earlier context, even if the context has
+  /// changed back since and [generateHeader] is the same.
+  int get changes => _changes;
 
   /// Allows to set User Key context when using rollout strategy with User Key rule.
   /// userKey can be anything that identifies your user, e.g userId, email, etc.
@@ -98,6 +105,8 @@ class ClientContext implements StrategyContext {
   /// Call this method to rebuild Context
   void build() {
     final header = generateHeader();
+    if (header != _built) _changes++;
+    _built = header;
     for (var handler in _handlers) {
       handler(header);
     }
