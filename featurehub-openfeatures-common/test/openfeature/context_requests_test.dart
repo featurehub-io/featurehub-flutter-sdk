@@ -247,6 +247,62 @@ void main() {
     expect(connection.contextUnavailable, false);
   });
 
+  // conformance: direct-context-change
+  group('a context changed on the connection itself', () {
+    late FeatureHubConnection connection;
+    late ClientFeatureRepository repository;
+    setUp(() async {
+      connection = FeatureHubConnection(
+        transportFactory: (target) => _Silent(),
+      );
+      repository = connection.repository;
+      addTearDown(connection.close);
+      await connection.start(context: _context('ling'));
+    });
+
+    void features() =>
+        repository.notify(SSEResultState.features, const <Object>[]);
+
+    Future<bool> finished(Future<Object?> f) async {
+      var done = false;
+      f.whenComplete(() => done = true).ignore();
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      return done;
+    }
+
+    test('is waited for until its features arrive', () async {
+      features();
+      final changed = connection.setContext(_context('orm'), _wait);
+      expect(await finished(changed), false);
+      expect(repository.readyness, Readyness.Stale);
+      features();
+      expect(await changed, Readyness.Ready);
+    });
+
+    test('is waited for again before any features have arrived', () async {
+      final first = connection.setContext(_context('orm'), _wait);
+      final again = connection.setContext(_context('orm'), _wait);
+      expect(await finished(again), false);
+      features();
+      expect(await Future.wait([first, again]), [
+        Readyness.Ready,
+        Readyness.Ready,
+      ]);
+    });
+
+    test('is waited for no longer once closed', () async {
+      features();
+      final changed = connection.setContext(
+        _context('orm'),
+        const Duration(seconds: 20),
+      );
+      expect(await finished(changed), false);
+      await connection.close();
+      expect(await finished(changed), true);
+      expect(await changed, Readyness.Stale);
+    });
+  });
+
   test('a transport of your own is asked again if its contextChanged '
       'failed', () async {
     late _FailingOnce transport;

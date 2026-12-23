@@ -610,7 +610,13 @@ void main() {
       } else {
         redis.failSetAll = true;
       }
+      final given = redis.setAllCalls + (contended == null ? 1 : 3);
       repo.notify(state, data);
+      // (every attempt, however slow the machine: one made after the
+      // contention ends would succeed)
+      for (var i = 0; redis.setAllCalls < given && i < 200; i++) {
+        await _settle();
+      }
       await _settle();
       redis.beforeExec = null;
       redis.failSetAll = false;

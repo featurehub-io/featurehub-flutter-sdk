@@ -58,7 +58,8 @@ class FeatureHubRestClient {
 
   /// The longest a request may take, from sending it to reading the whole
   /// response. A request that takes longer throws a [TimeoutException]. Null
-  /// waits indefinitely.
+  /// waits indefinitely, but [request] itself stops waiting after 10 seconds
+  /// with a server-evaluated key.
   final Duration? requestTimeout;
 
   /// Headers sent with every request, for example for a proxy or gateway.
@@ -67,7 +68,8 @@ class FeatureHubRestClient {
   /// [timeout] is the polling interval in seconds ([interval], if given,
   /// replaces it). [connectTimeout] limits how
   /// long establishing a connection may take, and [requestTimeout] how long a
-  /// whole request may take; both default to waiting indefinitely.
+  /// whole request may take (see [FeatureHubRestClient.requestTimeout]); both
+  /// default to waiting indefinitely.
   ///
   /// [dio] makes the requests, for example one configured with a proxy; by
   /// default one is created with [connectTimeout] (which does not apply to a
@@ -257,6 +259,8 @@ class FeatureHubRestClient {
       // only from a body with features: a 304, 4xx or 5xx (perhaps from a
       // proxy or gateway) never changes how often clients poll
       _applyServerInterval(pollIntervalOf(decoded));
+      _loaded = true;
+      _heldHeader = xFeatureHubHeader;
       _repository.notify(SSEResultState.features, features);
 
       if (response.statusCode == 236) {
@@ -296,9 +300,74 @@ class FeatureHubRestClient {
   /// requests are made (this does not throw). Other errors, such as network
   /// errors, 5xx responses and timeouts, are thrown and a later request may
   /// succeed.
+  ///
+  /// With a server-evaluated key, if the context changes before the features
+  /// arrive (readiness is [Readyness.Stale] until they do), this waits for the newest context's features (or its request's
+  /// error) instead, as the earlier ones are not used. It waits for at most
+  /// [requestTimeout], or 10 seconds if that is null, then throws a
+  /// [TimeoutException]; without a [requestTimeout] the request goes on, and
+  /// its features are used if they arrive later.
   Future<ClientFeatureRepository> request({bool force = false}) async {
-    if (_deadConnection) return _repository;
-    if (!force && DateTime.now().isBefore(_cacheTimeout)) return _repository;
+    if (_clientEvaluated) {
+      await _send(force: force);
+      return _repository;
+    }
+    final limit = requestTimeout ?? directRequestLimit;
+    await _requestNewest(force).timeout(
+      limit,
+      onTimeout: () => throw TimeoutException(
+        'FeatureHub did not send the features within $limit',
+        limit,
+      ),
+    );
+    return _repository;
+  }
+
+  /// Whether features have been loaded, and the context they were for.
+  bool _loaded = false;
+  String? _heldHeader;
+
+  /// The last request sent, and the context it was for.
+  ({String? header, Future<void> done})? _newest;
+
+  /// Requests the features and, as long as the context has changed by the
+  /// time they come, waits for the newest one's: from the request already
+  /// made for it, or else from another.
+  Future<void> _requestNewest(bool force) async {
+    var header = xFeatureHubHeader;
+    var done = _send(force: force, direct: true);
+    while (true) {
+      try {
+        await done;
+      } catch (_) {
+        if (header == xFeatureHubHeader) rethrow;
+      }
+      if (_deadConnection || header == xFeatureHubHeader) return;
+      header = xFeatureHubHeader;
+      final newest = _newest;
+      done = newest != null && newest.header == header
+          ? newest.done
+          : _send(force: true, direct: true);
+    }
+  }
+
+  /// Makes one request, for the context as it is now, unless the features are
+  /// still fresh (when not [force]d). Its response is dropped if the context
+  /// changes meanwhile. If it is [direct] (not a connection's, which does it
+  /// itself), readiness is Stale until a changed context's features arrive.
+  Future<void> _send({bool force = false, bool direct = false}) {
+    if (_deadConnection || !force && DateTime.now().isBefore(_cacheTimeout)) {
+      return Future.value();
+    }
+    if (direct && _loaded && xFeatureHubHeader != _heldHeader) {
+      _repository.contextChanging();
+    }
+    final done = _fetch();
+    _newest = (header: xFeatureHubHeader, done: done);
+    return done;
+  }
+
+  Future<void> _fetch() async {
     _requestsMade++;
 
     final sentHeader = xFeatureHubHeader;
@@ -362,8 +431,6 @@ class FeatureHubRestClient {
         },
       );
     }
-
-    return _repository;
   }
 }
 
@@ -403,7 +470,9 @@ class FeatureHubPollingTransport extends PollingTransport {
   }
 
   @override
-  Future<void> fetch({bool force = false}) => client.request(force: force);
+  // one request: a connection's context change waits for the newest context
+  // itself, and requests are made one at a time
+  Future<void> fetch({bool force = false}) => client._send(force: force);
 
   @override
   int get requestsMade => client.requestsMade;

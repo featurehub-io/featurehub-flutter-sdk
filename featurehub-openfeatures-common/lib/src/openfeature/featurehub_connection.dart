@@ -84,6 +84,9 @@ class FeatureHubConnection {
 
   /// Whether [setContext] has given a context.
   bool _contextSet = false;
+
+  /// Completes when this is closed: no wait for a context goes on after it.
+  final _closed = Completer<void>();
   DateTime? _contextChangedAt;
   int _contextRequests = 0;
   bool _contextRequestErred = false;
@@ -353,10 +356,11 @@ class FeatureHubConnection {
   /// [Readyness.Ready]. Called again for the context whose features are still
   /// awaited, it waits again (for at most [timeout]), and if their request
   /// has failed asks for them again, unless [askAgain] is false (for a caller
-  /// that is not the application asking: a flag being resolved). It stops
-  /// waiting if
-  /// the source stops for good meanwhile. Once the source has stopped for
-  /// good ([ClientFeatureRepository.connectionFailed],
+  /// that is not the application asking: a flag being resolved). If the
+  /// context is changed again meanwhile, it waits for the newest context's
+  /// features, still for at most its own [timeout]. It stops waiting if the
+  /// source stops for good, or this is closed, meanwhile. Once the source has
+  /// stopped for good ([ClientFeatureRepository.connectionFailed],
   /// [ClientFeatureRepository.environmentStale]) nothing can be fetched: it
   /// only records the context, and the last features are kept for the
   /// context they belong to ([contextUnavailable] for any other).
@@ -368,6 +372,7 @@ class FeatureHubConnection {
     if (clientEvaluated) return repository.readyness;
     final header = context.header;
     _noteHeld();
+    final given = _started || _contextSet;
     _contextSet = true;
     if (repository.connectionFailed || repository.environmentStale) {
       _contextHeader = header;
@@ -375,8 +380,9 @@ class FeatureHubConnection {
     }
 
     if (header == _contextHeader) {
-      if (!contextChangePending) return repository.readyness;
-      // still waiting for this context's features: wait again
+      final none = given && repository.readyness == Readyness.NotReady;
+      if (!contextChangePending && !none) return repository.readyness;
+      // still waiting for this context's features (or for any): wait again
       final arrived = _contextArrived(timeout);
       return askAgain && _contextRequestFailed
           ? _askForContext(arrived)
@@ -395,13 +401,17 @@ class FeatureHubConnection {
   }
 
   /// Has the transport fetch the context's features, and waits for them to
-  /// have [arrived].
+  /// have [arrived]. If the context changes again meanwhile, an error is only
+  /// the earlier context's: this goes on waiting, for the newest one's.
   Future<Readyness> _askForContext(Future<Readyness> arrived) async {
     // a transport may only return once it has the features (a poll): the
     // wait is still bounded
     final changed = _requestContext();
+    final request = _contextRequests;
     try {
       await Future.any<Object?>([changed, arrived]);
+    } catch (_) {
+      if (request == _contextRequests) rethrow;
     } finally {
       // an error once the wait is over is not this call's
       changed.ignore();
@@ -426,8 +436,8 @@ class FeatureHubConnection {
     _ => _contextRequestErred,
   };
 
-  /// The readiness once the context's features arrive or the source stops
-  /// for good, or after [timeout].
+  /// The readiness once the context's features arrive, the source stops for
+  /// good or this is closed, or after [timeout].
   Future<Readyness> _contextArrived(Duration timeout) =>
       Rx.merge<Object>([
             repository.readynessStream.where(
@@ -435,6 +445,7 @@ class FeatureHubConnection {
             ),
             repository.connectionFailedStream.where((failed) => failed),
             repository.environmentStaleStream.where((stale) => stale),
+            _closed.future.then((_) => true).asStream(),
           ]).first
           .then((_) => repository.readyness)
           .timeout(timeout, onTimeout: () => repository.readyness);
@@ -444,6 +455,7 @@ class FeatureHubConnection {
   Future<void> refreshIfStale() => _transport.refreshIfStale();
 
   Future<void> close() async {
+    if (!_closed.isCompleted) _closed.complete();
     await _transport.close();
   }
 }
