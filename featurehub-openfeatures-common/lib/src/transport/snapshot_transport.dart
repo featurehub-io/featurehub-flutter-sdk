@@ -8,6 +8,7 @@ import '../feature_snapshot.dart';
 import '../repository.dart';
 import 'featurehub_transport.dart';
 import 'edge_request.dart';
+import 'exact_uri.dart';
 import 'polling_transport.dart';
 
 final _log = Logger('featurehub_snapshot_client');
@@ -64,15 +65,16 @@ class FeatureSnapshotClient {
     Duration? connectTimeout,
     this.requestTimeout,
     Dio? dio,
-  }) : url = Uri.parse(url),
-       _dio =
-           dio ??
-           Dio(
-             BaseOptions(
-               connectTimeout: connectTimeout,
-               receiveTimeout: requestTimeout,
+  }) : url = exactUri(url),
+       _dio = ExactUriDio(
+         dio ??
+             Dio(
+               BaseOptions(
+                 connectTimeout: connectTimeout,
+                 receiveTimeout: requestTimeout,
+               ),
              ),
-           );
+       );
 
   int _requestsMade = 0;
 
@@ -96,14 +98,26 @@ class FeatureSnapshotClient {
     _etagUrl = null;
   }
 
-  /// The URL requested: [url], with the client context if [sendContext].
+  /// The URL requested: [url], with the client context if [sendContext],
+  /// sorted by name. An attribute replaces a parameter of its name in [url],
+  /// whose others are as they were given. Every SDK builds the same one, as a
+  /// cache keys on it (feature-snapshot-protocol.yaml
+  /// client.request.url_construction).
   Uri get requestUrl {
     if (!sendContext) return url;
     final attributes = repository.clientContext.attributes;
     if (attributes.isEmpty) return url;
-    return url.replace(
-      queryParameters: {...url.queryParametersAll, ...attributes},
-    );
+    final (base, own) = splitUrl('$url', without: {...attributes.keys});
+    final context = [
+      for (final MapEntry(:key, :value) in attributes.entries)
+        if (value.isNotEmpty) (name: queryEncode(key), values: value),
+    ]..sort((a, b) => a.name.compareTo(b.name));
+    final query = [
+      if (own.isNotEmpty) own,
+      for (final (:name, :values) in context)
+        for (final value in values) '$name=${queryEncode(value)}',
+    ].join('&');
+    return exactUri(query.isEmpty ? base : '$base?$query');
   }
 
   /// Fetches the features, unless the previous response is still fresh (see

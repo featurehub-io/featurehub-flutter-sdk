@@ -134,11 +134,11 @@ void main() {
         await sub.cancel();
 
         final log = await requestLog();
-        expect(log.first['query'], 'userkey=fred&country=new_zealand');
+        expect(log.first['query'], 'country=new_zealand&userkey=fred');
         expect(log.first['ifNoneMatch'], isNull);
         final revalidated = log.where((r) => r['status'] == 304);
         expect(revalidated, isNotEmpty);
-        expect(revalidated.first['query'], 'userkey=fred&country=new_zealand');
+        expect(revalidated.first['query'], 'country=new_zealand&userkey=fred');
         expect(log.last['query'], 'userkey=mary');
         expect(log.last['status'], 200);
       });

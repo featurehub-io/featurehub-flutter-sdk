@@ -10,6 +10,7 @@ import 'package:web/web.dart' as web;
 
 import 'transport/api_keys.dart';
 import 'transport/edge_request.dart';
+import 'transport/exact_uri.dart';
 import 'transport/featurehub_transport.dart'
     show
         decodeFeatureHubEventData,
@@ -167,7 +168,7 @@ class EventSourceRepositoryListener {
     final url = connectionUrl;
     _log.fine('Connecting to ${withoutApiKey(url, _apiKey)}');
 
-    final es = web.EventSource(url);
+    final es = web.EventSource('${exactUri(url)}');
     _es = es;
     _startShortTimer(es);
 

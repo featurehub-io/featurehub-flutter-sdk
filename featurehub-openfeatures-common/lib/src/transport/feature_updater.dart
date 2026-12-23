@@ -4,6 +4,7 @@ import 'dart:convert';
 import 'package:dio/dio.dart';
 
 import 'edge_request.dart';
+import 'exact_uri.dart';
 
 /// A change to a feature's value or lock, sent by [FeatureHubFeatureUpdater].
 class FeatureUpdate {
@@ -180,7 +181,7 @@ class FeatureHubFeatureUpdater {
     Dio? dio,
   }) : _host = EdgeHost(_required(host, 'host')),
        apiKey = _required(apiKey, 'apiKey'),
-       _dio = dio ?? Dio(),
+       _dio = ExactUriDio(dio ?? Dio()),
        _ownDio = dio == null;
 
   static String _required(String value, String name) {

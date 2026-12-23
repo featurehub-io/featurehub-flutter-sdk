@@ -101,11 +101,11 @@ class FeatureServiceApiDelegate {
     // the client is regenerated
     //
     // The API keys are encoded here as JavaScript's encodeURIComponent does
-    // (/ is %2F and * is itself): sent as query parameters, * would be %2A,
+    // (/ is %2F and * is itself; a ' is %27, as browsers send it): sent as query parameters, * would be %2A,
     // which a cache in front of Edge keeps apart from the other SDKs' requests
     final __query = [
       if (hostQuery.isNotEmpty) hostQuery,
-      for (final key in apiKey) 'apiKey=${Uri.encodeComponent(key)}',
+      for (final key in apiKey) 'apiKey=${Uri.encodeComponent(key).replaceAll("'", '%27')}',
     ].join('&');
     final __path = __query.isEmpty ? '/features' : '/features?$__query';
 

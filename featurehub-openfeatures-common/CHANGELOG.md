@@ -80,8 +80,10 @@ OpenFeature providers for Dart.
   changes meanwhile, and for at most `requestTimeout`, or 10 seconds without one. Readiness is `Stale` until they arrive
 * When polling, quick context changes make one request for the last context, not one each, and share a first poll or a
   refresh that has yet to be sent
-* A FeatureHub host may end in `/` when polling, and its own query string is sent exactly as given.
-  A `*` in an API key is sent as it is when polling, not as `%2A`, so a CDN shares responses with the other SDKs
+* Every request's URL is exactly the one the other SDKs send, so a CDN shares its responses with them. A FeatureHub host
+  may end in `/` or `/features`, and its own path and query string are sent as given, escapes included. A `*` in an API
+  key is sent as it is when polling, not as `%2A`, and a browser's `xfeaturehub` has a space as `%20`, not `+`.
+  `FeatureSnapshotClient` sends the context sorted by name, encoded in the same way
 * An invalid address among an `IP_ADDRESS` strategy's values no longer stops `EQUALS` and `INCLUDES` matching the others
 * `ProviderStateTracker` reports a flag whose value, strategy or lock changes without a new version, except for a new
   context's features. `ClientFeatureRepository` adds `evaluateState` and `contextsReceived`

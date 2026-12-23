@@ -17,7 +17,7 @@ const _json = 'content-type: application/json';
 void main() {
   test('a host query that is not well encoded is accepted', () {
     final host = EdgeHost('https://edge.example.com?50%=juad&api%4Bey=x');
-    expect(host.query, '50%=juad');
+    expect(host.query, '50%25=juad');
   });
 
   late ServerSocket server;
@@ -88,12 +88,17 @@ void main() {
     expect(repository.getString('tofu'), 'orm-env');
   });
 
-  const query =
+  const common =
       'tenant=omu%26co&team=kwong%20pastry&team=chago&flag&tenant=fwend';
   // a parameter of the SDK's own in the host's query is not sent twice
   const own = '&sdk_version=1&contextSha=x&apiKey=other&xfeaturehub=y';
-  for (final slash in ['', '/']) {
-    group('a host with a query (${slash.isEmpty ? 'no ' : ''}slash)', () {
+  // conformance: request-urls.escapes. Dart's Uri rewrites these escapes
+  const escapes = 't=%7e%7E%41%2d%e0+x%20&flag&t=2';
+  for (final (slash, query) in [
+    for (final slash in ['', '/']) ...[(slash, common), (slash, escapes)],
+  ]) {
+    group('a host with the query $query (${slash.isEmpty ? 'no ' : ''}'
+        'slash)', () {
       late String edge;
       setUp(() => edge = '$host/edge$slash?$query$own');
 
