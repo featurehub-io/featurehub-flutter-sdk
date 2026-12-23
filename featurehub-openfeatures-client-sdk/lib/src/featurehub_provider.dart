@@ -23,11 +23,12 @@ final _log = Logger('featurehub_openfeature_client');
 /// - **Server-evaluated API keys** (recommended for applications, since a
 ///   client-evaluated key exposes every rollout strategy to the device):
 ///   FeatureHub Edge evaluates the bundle for the application's evaluation
-///   context, so the provider has one active context at a time. When the
-///   context changes the provider reports `reconciling` and fetches the
+///   context: one user, one provider and one context. Never use a provider
+///   for more than one user: create a new one for another. When that user's
+///   own attributes change the provider reports `reconciling` and fetches the
 ///   bundle for the new context; await the context change before resolving
 ///   flags for it. Resolutions cannot wait (they are synchronous): until the
-///   new bundle arrives they return the previous context's values with the
+///   new bundle arrives they return the user's previous values with the
 ///   reason `STALE`, and once [waitForReady] has passed without it, the
 ///   default value with `PROVIDER_NOT_READY`.
 /// - **Client-evaluated API keys** (containing `*`): every feature's rollout
@@ -99,7 +100,7 @@ final class FeatureHubProvider
   final Duration pollInterval;
 
   /// How long initialization and a context change wait for features. During
-  /// a context change, resolutions return the previous context's values (as
+  /// a context change, resolutions return the user's previous values (as
   /// `STALE`) for this long, then defaults until the new features arrive.
   final Duration waitForReady;
 
@@ -295,15 +296,23 @@ final class FeatureHubProvider
 
   Future<void>? _initializing;
 
+  /// The context the connection will start with, until it starts.
+  fh.MappedContext? _startContext;
+
   /// Connects, and waits for features. Called again while that is in
-  /// progress, it waits for the same connection rather than open another.
+  /// progress, it waits for the same connection rather than open another, and
+  /// the last context given is the one used.
   @override
   Future<void> initialize(EvaluationContext context, {String? domain}) async {
     if (_shutDown) {
       _emitShutDown();
       return;
     }
-    return _initializing ??= _initialize(
+    if (_initializing case final initializing?) {
+      if (!clientEvaluated) await onContextChanged(context, context);
+      return initializing;
+    }
+    return _initializing = _initialize(
       context,
     ).whenComplete(() => _initializing = null);
   }
@@ -324,6 +333,7 @@ final class FeatureHubProvider
       }
     }
 
+    _startContext = initialContext;
     // one still waiting for features, along with what its stores follow
     if (_connection case final earlier?) await _abandon(earlier);
     final connection =
@@ -369,11 +379,14 @@ final class FeatureHubProvider
     }
 
     var readiness = fh.Readyness.NotReady;
+    // (it may have changed while the stores attached)
+    final startContext = _startContext;
+    _startContext = null;
     if (!_shutDown) {
       try {
         readiness = await connection.startAndWait(
           waitForReady,
-          context: initialContext,
+          context: startContext,
         );
       } catch (e, s) {
         // a transport of the application's own (the built-in ones retry)
@@ -495,7 +508,7 @@ final class FeatureHubProvider
     EvaluationContext newContext,
   ) async {
     final connection = _connection;
-    if (clientEvaluated || connection == null) {
+    if (clientEvaluated || (connection == null && _startContext == null)) {
       // client-evaluated features are evaluated against each new context
       _emit(ProviderEventType.contextChanged);
       return;
@@ -510,6 +523,14 @@ final class FeatureHubProvider
         message: e.message,
         errorCode: ErrorCode.invalidContext,
       );
+      return;
+    }
+
+    if (_startContext != null || connection == null) {
+      // not started yet: start with this context instead
+      _startContext = mapped;
+      await _initializing;
+      _emit(ProviderEventType.contextChanged);
       return;
     }
 

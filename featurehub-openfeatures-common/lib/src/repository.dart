@@ -275,6 +275,12 @@ class ClientFeatureRepository {
   /// features' values are those for another context, not changed features.
   int get contextsReceived => _contextsReceived;
 
+  int _fullSetsReceived = 0;
+
+  /// How many full sets of features have arrived, up to the source stopping
+  /// for good. (Counted as each arrives, so before any event about it.)
+  int get fullSetsReceived => _fullSetsReceived;
+
   bool get _catchActive => _catchAndReleaseMode && _initialStateResolved;
 
   // indexed by id (not key)
@@ -476,6 +482,7 @@ class ClientFeatureRepository {
           _raw(FeaturesReceived(List.unmodifiable(features), source));
           final fromSource = source == featureHubEdgeSource;
           final applied = _onePerKey(features, highestVersion: fromSource);
+          if (!_stoppedForGood) _fullSetsReceived++;
           if (_contextChanging) {
             // the new context's first features, from the source or a store:
             // as at the start, nothing is held back until the source's

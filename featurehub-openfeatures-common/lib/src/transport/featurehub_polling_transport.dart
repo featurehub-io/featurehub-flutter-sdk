@@ -145,6 +145,11 @@ class FeatureHubRestClient {
   /// null if it asked for none.
   Duration? get serverPollInterval => _serverInterval;
 
+  int _requestsMade = 0;
+
+  /// How many requests have been sent.
+  int get requestsMade => _requestsMade;
+
   bool get isConnectionDead => _deadConnection;
   int get timeoutInSeconds => _freshFor.inSeconds;
   DateTime get whenNextPollAllowed => _cacheTimeout;
@@ -294,6 +299,7 @@ class FeatureHubRestClient {
   Future<ClientFeatureRepository> request({bool force = false}) async {
     if (_deadConnection) return _repository;
     if (!force && DateTime.now().isBefore(_cacheTimeout)) return _repository;
+    _requestsMade++;
 
     final sentHeader = xFeatureHubHeader;
     final options = sentHeader == null && headers.isEmpty
@@ -398,6 +404,9 @@ class FeatureHubPollingTransport extends PollingTransport {
 
   @override
   Future<void> fetch({bool force = false}) => client.request(force: force);
+
+  @override
+  int get requestsMade => client.requestsMade;
 
   @override
   bool get isDead => client.isConnectionDead;

@@ -1,5 +1,7 @@
 # Changelog
 * 1.5.0
+- closing while a request waits for its response headers, or a `requestTimeout`, aborts the request, so its connection is
+  not left open (with a supplied `client`, if it supports `AbortableRequest`)
 - a 200 response that is not `text/event-stream` (for example a proxy's or captive portal's HTML page) is a failed
   connection, retried as a network error (status `0`), rather than a stream that opened; a 200 with no
   `Content-Type` is still taken as the stream

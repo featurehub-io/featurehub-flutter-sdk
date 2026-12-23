@@ -32,11 +32,10 @@ final _log = Logger('featurehub_openfeature_server');
 ///   evaluated locally against its own evaluation context, so concurrent
 ///   requests for different users are independent.
 /// - **Server-evaluated API keys**: FeatureHub Edge evaluates the bundle for a
-///   single context, so the provider has **one active context** at a time and
-///   cannot be shared between users: on a server it is intended for
-///   single-user batch processes and the like. Where the context switches
-///   (e.g. a server handling requests for different users), a
-///   client-evaluated key must be used. A resolution with a different context
+///   single context: **one user, one provider and one context**. Never use a
+///   provider for more than one user: on a server it is intended for
+///   single-user batch processes and the like, and a server handling many
+///   users needs a client-evaluated key. A resolution with a different context
 ///   changes the provider's context: it, and every resolution after it, waits
 ///   (up to [waitForReady]) for the new context's features, and no resolution
 ///   is made from the previous context's. If they do not arrive in time, that

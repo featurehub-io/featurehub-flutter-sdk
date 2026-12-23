@@ -39,7 +39,7 @@
 - `waitForReady` covers starting too, so a server that accepts a request and
   never answers cannot hang initialization.
 - Initialized again while still initializing, a provider opens no second
-  connection.
+  connection. The last context given while initializing is the one used.
 - When features do not arrive within `waitForReady`, initialization still
   fails, but the provider keeps trying and becomes ready when they do. With
   `passivePolling` it asks again when a flag is read.

@@ -45,17 +45,21 @@ final enabled = api.getClient().getBooleanValue('new-checkout', false);
   `contextChanged`. In browsers the context is sent as the `xfeaturehub`
   query parameter, since `EventSource` cannot send headers.
 
-  A provider with a server-evaluated key has **one active context** and
-  cannot be shared between users. It suits apps and browsers, where the
-  context changes rarely, such as when a user signs in. Await the context
-  change (`setEvaluationContextAndWait`) before reading flags for the new
-  context. Flags read while it is in progress return the previous context's
-  values with the reason `STALE`; once `waitForReady` has passed without
+  **A server-evaluated key means one user, one provider and one context.
+  Never, ever use one provider for more than one user.** When another user
+  signs in, shut the provider down and create a new one for them. A server
+  handling many users needs a client-evaluated key.
+
+  The context may change when that one user's own attributes do, such as
+  their plan or country. Await the change (`setEvaluationContextAndWait`)
+  before reading flags for the new context. Flags read while it is in
+  progress return the previous context's values with the reason `STALE`:
+  that user's own, from before the change (they are only ever another
+  user's if you break the rule above). Once `waitForReady` has passed without
   the new context's features, they return the default value with
   `providerNotReady` until the features arrive, which is reported as
   `configurationChanged` for every flag. Setting the same context again after
-  its request failed makes another. Where the context switches
-  often, or between users, you must use a client-evaluated key.
+  its request failed makes another.
 - **Client-evaluated keys** (containing `*`) deliver every feature's rollout
   strategies, which are evaluated locally, so a context change needs no
   network request.
@@ -87,7 +91,8 @@ await api.setProviderAndWait(
   sends the last `ETag` as `If-None-Match`, so the server can answer `304`.
 - When the context changes the provider reports `reconciling`, fetches the
   features for the new context, then reports `contextChanged`, as for a
-  server-evaluated key.
+  server-evaluated key. As with one, never use the provider for more than
+  one user.
 - `headers` are sent with each request, for example for authentication.
   A 4xx response other than 429 is treated as a rejection, and
   polling stops: before any features the provider fails to initialize
@@ -168,7 +173,7 @@ the UI rebuilds from the new values.
 |---|---|---|
 | `mode` | `passivePolling`, for any key and for a `featuresUrl` | `streaming` (FeatureHub only), `activePolling` (every `pollInterval`) or `passivePolling` (a resolution refreshes in the background once the features are older than `pollInterval`) |
 | `pollInterval` | 30s | 0 polls once, at start-up, and never again (a context change still fetches); anything else must be at least 5 seconds (an `ArgumentError`), and a FeatureHub `Cache-Control: max-age` below that is raised to it |
-| `waitForReady` | 10s | how long initialization and a context change wait for features; during a context change, flags read return the previous context's values (`STALE`) for this long, then defaults (`providerNotReady`) until the new features arrive |
+| `waitForReady` | 10s | how long initialization and a context change wait for features; during a context change, flags read return the same user's values from before the change (`STALE`; see [one user, one provider](#api-keys)) for this long, then defaults (`providerNotReady`) until the new features arrive |
 | `reconnectPolicy` | `defaultReconnectPolicy`: 3s after a network error, 30s after a 5xx (or an invalid 1xx or 3xx), doubling with each consecutive failure up to 5 minutes; a 200 that is not an event stream (e.g. a proxy's HTML page) is retried as a network error; every wait is at least 100ms, and a server's `retry:` at least 1s; consecutive failures are counted until FeatureHub sends an event, not just until a connection opens, so a server that drops every connection still backs off and uses up `maxAttempts`; a 4xx, 429 included, stops for good. Any stop for good (also an unretried status, or running out of `maxAttempts`) is a failure: before any features the provider fails to initialize, after them it goes `stale` | streaming reconnection on Android and iOS; set any value with your own `ReconnectPolicy(delay:, serverErrorDelay:, backoffMultiplier:, maxDelay:, maxAttempts:)`. In browsers the native `EventSource` reconnects after a dropped connection, but a connection error (the browser giving up, which hides whether it was a 4xx or 5xx) stops streaming for good: before any features the provider fails to initialize, after them it goes `stale` |
 | `connectTimeout` | none | how long establishing an HTTP connection may take (in browsers, polling only: the browser controls `EventSource` connections) |
 | `stores` | none | stores that keep a copy of the features, attached before connecting (see `FeatureStore`): e.g. `featurehub_openfeatures_store_localstorage`, to start web applications with the features they last had |

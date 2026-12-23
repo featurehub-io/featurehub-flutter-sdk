@@ -74,6 +74,11 @@ class FeatureSnapshotClient {
              ),
            );
 
+  int _requestsMade = 0;
+
+  /// How many requests have been sent.
+  int get requestsMade => _requestsMade;
+
   /// True once the server has rejected a request (a 4xx response).
   bool get isConnectionDead => _dead;
 
@@ -107,6 +112,7 @@ class FeatureSnapshotClient {
     if (_dead) return;
     final started = DateTime.now();
     if (!force && started.isBefore(_nextRequest)) return;
+    _requestsMade++;
 
     final uri = requestUrl;
     // (for the context the features were fetched for, and no other since)
@@ -219,6 +225,9 @@ class FeatureSnapshotTransport extends PollingTransport {
     client.forgetEtag();
     return super.contextChanged();
   }
+
+  @override
+  int get requestsMade => client.requestsMade;
 
   @override
   bool get isDead => client.isConnectionDead;

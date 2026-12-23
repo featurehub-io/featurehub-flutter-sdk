@@ -5,7 +5,9 @@
 //   dart run example/main.dart
 //
 // In a Flutter app the provider is set up the same way, typically before
-// runApp, and the evaluation context changes when the user signs in.
+// runApp. The evaluation context may change when that user's own attributes
+// do. With a server-evaluated key, never use one provider for another user:
+// shut it down and create a new one.
 import 'dart:io';
 
 import 'package:featurehub_openfeatures_client_sdk/featurehub_openfeatures_client_sdk.dart';

@@ -124,11 +124,16 @@ The context is then never sent to FeatureHub, and a context change needs no
 new request. Client-evaluated keys expose every strategy, so use them only in
 trusted environments such as servers.
 
-With a server-evaluated key, FeatureHub evaluates the features for one
-context, so a connection serves **a single user** and cannot be shared
-between users. Server-evaluated keys are intended for apps, browsers and
-batch processes. Where context switching is required, such as a server
-handling requests for different users, you must use a client-evaluated key.
+**A server-evaluated key means one user, one connection and one context.
+Never, ever use one connection for more than one user**: for another user,
+close it and create a new one, with a new repository. Server-evaluated keys
+are intended for apps, browsers and batch processes. A server handling many
+users needs a client-evaluated key.
+
+The context may change when that one user's own attributes do. Until the new
+features arrive, reading the repository still gives the values from before
+the change (`contextChangePending` is true). Those are another user's values
+only if you break the rule above.
 
 ## Serving features from your own server
 
@@ -585,7 +590,8 @@ enum Readyness {
 ```
 
 Readiness is `Stale` while a context change is in progress (server-evaluated keys: until the new context's
-features arrive), and for good once the source has stopped: the connection failed after features
+features arrive; those held are the same user's from before the change, as a server-evaluated key is only ever for
+one user), and for good once the source has stopped: the connection failed after features
 (`connectionFailed`, `connectionFailedStream`) or the environment went stale (`environmentStale`,
 `environmentStaleStream`). A full set of features makes it `Ready` again, unless the source has stopped. Readiness
 never goes straight from `Ready` to `NotReady` (`shutdownFeatures` goes `Ready`, `Stale`, `NotReady`), and nothing
