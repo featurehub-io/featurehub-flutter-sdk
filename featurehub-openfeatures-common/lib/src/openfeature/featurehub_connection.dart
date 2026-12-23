@@ -78,7 +78,12 @@ class FeatureHubConnection {
 
   /// The context whose features the repository holds.
   String? _heldHeader;
-  StreamSubscription<Readyness>? _held;
+
+  /// The [ClientFeatureRepository.fullSetsReceived] that [_heldHeader] is for.
+  int _heldSets = 0;
+
+  /// Whether [setContext] has given a context.
+  bool _contextSet = false;
   DateTime? _contextChangedAt;
   int _contextRequests = 0;
   bool _contextRequestErred = false;
@@ -213,24 +218,41 @@ class FeatureHubConnection {
       : 'The feature stores';
 
   /// Starts fetching features. With a server-evaluated key, [context] is the
-  /// context to fetch them for.
+  /// context to fetch them for. If [setContext] was called before this for
+  /// another context, this changes the context, as [setContext] does.
   Future<void> start({MappedContext? context}) async {
     if (_started) return;
     _started = true;
+    // features fetched before this are those of setContext's context
+    final changed =
+        !clientEvaluated &&
+        context != null &&
+        _contextSet &&
+        context.header != _contextHeader;
+    // (otherwise features a store already gave count as this context's)
+    if (_contextSet) _noteHeld();
+    if (changed) {
+      _contextChangedAt = DateTime.now();
+      repository.contextChanging();
+    }
     if (!clientEvaluated && context != null) {
       context.applyTo(repository.clientContext);
       _contextHeader = context.header;
       repository.clientContext.build();
     }
-    // a full set is the current context's (features a store already gave
-    // count as the first context's)
-    _held = repository.readynessStream
-        .where((r) => r == Readyness.Ready)
-        .listen((_) => _heldHeader = _contextHeader);
-    if (repository.readyness != Readyness.NotReady) {
-      _heldHeader = _contextHeader;
-    }
-    await _transport.start();
+    final started = _transport.start();
+    // a transport whose features are still fresh would not ask for these
+    await (changed ? Future.wait([started, _requestContext()]) : started);
+  }
+
+  /// A full set is for the context that was current when it arrived: called
+  /// before the context changes, and before [_heldHeader] is used. (An event
+  /// would come too late, perhaps after the next change.)
+  void _noteHeld() {
+    final sets = repository.fullSetsReceived;
+    if (sets == _heldSets) return;
+    _heldSets = sets;
+    _heldHeader = _contextHeader;
   }
 
   /// [start]s, then waits until the repository has features or has failed, for
@@ -252,8 +274,9 @@ class FeatureHubConnection {
       }).ignore();
       return repository.readyness;
     }
-    final left = timeout - watch.elapsed;
-    return waitForReady(left.isNegative ? Duration.zero : left);
+    var left = timeout - watch.elapsed;
+    if (left.isNegative) left = Duration.zero;
+    return contextChangePending ? _contextArrived(left) : waitForReady(left);
   }
 
   /// Waits until the repository has features (readiness [Readyness.Ready],
@@ -302,10 +325,12 @@ class FeatureHubConnection {
   /// one whose features are held: nothing can fetch the features for it, so
   /// they are unavailable, and the held ones MUST NOT be resolved for it.
   /// Changing back to the held context makes it false again.
-  bool get contextUnavailable =>
-      !clientEvaluated &&
-      (repository.connectionFailed || repository.environmentStale) &&
-      _contextHeader != _heldHeader;
+  bool get contextUnavailable {
+    _noteHeld();
+    return !clientEvaluated &&
+        (repository.connectionFailed || repository.environmentStale) &&
+        _contextHeader != _heldHeader;
+  }
 
   /// When the context change in progress ([contextChangePending]) started,
   /// or null if there is none.
@@ -316,6 +341,10 @@ class FeatureHubConnection {
   /// from the current one) and waits, for at most [timeout], for them.
   /// Returns the readiness afterwards: [Readyness.Ready] once the context's
   /// features have arrived. Does nothing for client-evaluated keys.
+  ///
+  /// A server-evaluated key means one user, one connection and one context:
+  /// this is for a change to that user's own attributes, never for another
+  /// user (create a new connection for one).
   ///
   /// The connection holds features for one context at a time. While a
   /// context change is in progress ([contextChangePending]) readiness is
@@ -338,6 +367,8 @@ class FeatureHubConnection {
   }) async {
     if (clientEvaluated) return repository.readyness;
     final header = context.header;
+    _noteHeld();
+    _contextSet = true;
     if (repository.connectionFailed || repository.environmentStale) {
       _contextHeader = header;
       return repository.readyness;
@@ -368,12 +399,7 @@ class FeatureHubConnection {
   Future<Readyness> _askForContext(Future<Readyness> arrived) async {
     // a transport may only return once it has the features (a poll): the
     // wait is still bounded
-    final request = ++_contextRequests;
-    _contextRequestErred = false;
-    final changed = _transport.contextChanged().catchError((Object e, s) {
-      if (request == _contextRequests) _contextRequestErred = true;
-      Error.throwWithStackTrace(e, s as StackTrace);
-    });
+    final changed = _requestContext();
     try {
       await Future.any<Object?>([changed, arrived]);
     } finally {
@@ -381,6 +407,15 @@ class FeatureHubConnection {
       changed.ignore();
     }
     return arrived;
+  }
+
+  Future<void> _requestContext() {
+    final request = ++_contextRequests;
+    _contextRequestErred = false;
+    return _transport.contextChanged().catchError((Object e, s) {
+      if (request == _contextRequests) _contextRequestErred = true;
+      Error.throwWithStackTrace(e, s as StackTrace);
+    });
   }
 
   /// True if the context's features were asked for and will not come: a poll
@@ -409,8 +444,6 @@ class FeatureHubConnection {
   Future<void> refreshIfStale() => _transport.refreshIfStale();
 
   Future<void> close() async {
-    await _held?.cancel();
-    _held = null;
     await _transport.close();
   }
 }

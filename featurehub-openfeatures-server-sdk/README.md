@@ -160,8 +160,8 @@ evaluates them for an empty context instead (the default) gives this
 provider every feature's default value, whatever the context. Each
 resolution then evaluates them against its own context, as for a
 client-evaluated key. With `sendContext: true` the server evaluates the
-features for one context, as for a server-evaluated key, which suits a
-single-user process only.
+features for one context, as for a server-evaluated key: use that for one
+user only, never more.
 
 With no host, API key or `featuresUrl`, the provider gets its features from
 its `stores` alone (it needs at least one, or the constructor throws).
@@ -178,14 +178,13 @@ process must keep that store up to date. See the
   evaluated locally against its own evaluation context, so concurrent
   requests for different users are independent.
 - **Server-evaluated keys** make FeatureHub Edge evaluate the bundle for a
-  single context, so **a provider using one has one active context**. It
-  cannot be shared between users. On a server it is intended for
-  single-user batch processes and the like, which act with one context at
-  a time. **Where the context switches, such as a server handling requests
-  for different users, you must use a client-evaluated key.**
+  single context. **A server-evaluated key means one user, one provider and
+  one context. Never, ever use one provider for more than one user.** On a
+  server it is intended for single-user batch processes and the like. **A
+  server handling many users needs a client-evaluated key.**
 
-  If the context does change, the bundle is fetched again for the new
-  context. The resolution that changes it, and every resolution after it
+  If that one user's own attributes change, the bundle is fetched again
+  for the new context. The resolution that changes it, and every resolution after it
   whatever its context, waits for the new bundle: resolutions are made one
   at a time, and none is answered from the previous context's bundle. If
   the new bundle does not arrive within `waitForReady`, that resolution

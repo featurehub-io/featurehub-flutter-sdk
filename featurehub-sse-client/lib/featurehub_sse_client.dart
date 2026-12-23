@@ -367,6 +367,9 @@ class EventSource extends Stream<Event> {
     }
   }
 
+  /// Aborts the request whose response headers have not arrived yet.
+  Completer<void>? _abort;
+
   Future<void> _stop() async {
     _stopped = true;
     _generation++;
@@ -374,6 +377,9 @@ class EventSource extends Stream<Event> {
     _reconnectTimer = null;
     _shortTimer?.cancel();
     _shortTimer = null;
+    final abort = _abort;
+    _abort = null;
+    if (abort != null && !abort.isCompleted) abort.complete();
     final subscription = _subscription;
     _subscription = null;
     _setReadyState(EventSourceReadyState.closed);
@@ -404,7 +410,12 @@ class EventSource extends Stream<Event> {
       });
     }
 
-    var request = http.Request(_method, url);
+    final abort = _abort = Completer<void>();
+    var request = http.AbortableRequest(
+      _method,
+      url,
+      abortTrigger: abort.future,
+    );
     request.headers["Cache-Control"] = "no-cache";
     request.headers["Accept"] = "text/event-stream";
     if (lastEventId.isNotEmpty) {
@@ -419,7 +430,7 @@ class EventSource extends Stream<Event> {
 
     final http.StreamedResponse response;
     try {
-      response = await _send(request);
+      response = await _send(request, abort);
     } catch (e, s) {
       if (generation != _generation) return; // superseded, nothing to report
       throw EventSourceSubscriptionException.fromException(
@@ -430,8 +441,11 @@ class EventSource extends Stream<Event> {
       );
     }
 
+    if (identical(_abort, abort)) _abort = null;
+
     if (generation != _generation) {
-      // closed (or superseded) while we were connecting
+      // closed (or superseded) while we were connecting, with a client that
+      // cannot abort a request
       response.stream.listen(null).cancel();
       return;
     }
@@ -522,14 +536,19 @@ class EventSource extends Stream<Event> {
         );
   }
 
-  Future<http.StreamedResponse> _send(http.Request request) {
+  Future<http.StreamedResponse> _send(
+    http.Request request,
+    Completer<void> abort,
+  ) {
     final sent = client.send(request);
     final timeout = requestTimeout;
     if (timeout == null) return sent;
     return sent.timeout(
       timeout,
       onTimeout: () {
-        // don't leak the connection if the response arrives after all
+        // don't leave the connection open, nor leak it if the response arrives
+        // after all (from a client that cannot abort)
+        if (!abort.isCompleted) abort.complete();
         sent.then((r) => r.stream.listen(null).cancel(), onError: (_) {});
         throw TimeoutException("No response within $timeout", timeout);
       },

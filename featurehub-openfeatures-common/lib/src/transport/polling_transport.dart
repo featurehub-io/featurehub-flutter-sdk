@@ -71,6 +71,10 @@ abstract class PollingTransport implements FeatureHubTransport {
   /// notified as a failure and makes [isDead] true.
   Future<void> fetch({bool force = false});
 
+  /// How many requests [fetch] has sent: counted as each is sent (one not
+  /// needed, as the features are fresh, is not counted).
+  int get requestsMade;
+
   /// True once the source has stopped for good (rejected, or stale).
   bool get isDead;
 
@@ -78,12 +82,16 @@ abstract class PollingTransport implements FeatureHubTransport {
   /// for instead (FeatureHub's pollInterval).
   Duration get currentInterval;
 
-  Future<void> _request({bool force = false}) {
+  /// With [shared], a request made since this was asked for (while it waited
+  /// its turn) does instead, even if it failed.
+  Future<void> _request({bool force = false, bool shared = false}) {
+    final asked = requestsMade;
     // one request at a time; a forced request waits for the current one
     final previous = _inFlight ?? Future<void>.value();
     final next = previous.then((_) async {
       // closed: no more requests, whatever asks (a context change, a read)
       if (_closed) return;
+      if (shared && requestsMade != asked) return;
       final retryAfter = _retryAfter;
       if (!force && retryAfter != null && DateTime.now().isBefore(retryAfter)) {
         return;
@@ -111,9 +119,9 @@ abstract class PollingTransport implements FeatureHubTransport {
   Future<void> start() async {
     if (repository.readyness == Readyness.Ready) {
       // already ready (e.g. from a store's features): fetch in the background
-      unawaited(_request().then((_) => _scheduleNext()));
+      unawaited(_request(shared: true).then((_) => _scheduleNext()));
     } else {
-      await _request();
+      await _request(shared: true);
       _scheduleNext();
     }
   }
@@ -129,8 +137,10 @@ abstract class PollingTransport implements FeatureHubTransport {
     });
   }
 
+  // a request sends the context as it is when it is made, so one made since
+  // this change is for this context or a later one: quick changes share it
   @override
-  Future<void> contextChanged() => _request(force: true);
+  Future<void> contextChanged() => _request(force: true, shared: true);
 
   @override
   Future<void> refreshIfStale() => active ? Future.value() : _request();

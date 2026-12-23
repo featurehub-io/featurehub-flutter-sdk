@@ -69,6 +69,12 @@ OpenFeature providers for Dart.
 * A late deletion of a feature that has been made again with the same key leaves the new one. A deletion is matched by id,
   or by key if either has none
 * A different lock at the same version is applied
+* `FeatureHubConnection.start` for a context other than the one an earlier `setContext` fetched features for is a context
+  change: those features are not presented as the new context's
+* Changing the context at the moment the last one's features arrive no longer takes them for the new context's, if the
+  source then stops for good
+* When polling, quick context changes make one request for the last context, not one each, and share a first poll or a
+  refresh that has yet to be sent
 * A FeatureHub host may end in `/` when polling
 * An invalid address among an `IP_ADDRESS` strategy's values no longer stops `EQUALS` and `INCLUDES` matching the others
 * `ProviderStateTracker` reports a flag whose value, strategy or lock changes without a new version, except for a new

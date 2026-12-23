@@ -225,6 +225,28 @@ void main() {
     });
   }
 
+  test("a context changed as soon as the last one's features arrive does not "
+      'take them for its own', () async {
+    final connection = FeatureHubConnection(
+      transportFactory: (target) => _Silent(),
+    );
+    addTearDown(connection.close);
+    final repository = connection.repository;
+    await connection.start(context: _context('kwong'));
+    repository.notify(SSEResultState.features, const <Object>[]);
+    await pumpEventQueue();
+    final ling = connection.setContext(_context('ling'), _wait);
+    // ling's features, and the change, before any event is delivered
+    repository.notify(SSEResultState.features, const <Object>[]);
+    final orm = connection.setContext(_context('orm'), _wait);
+    repository.notify(SSEResultState.failure, null);
+    await Future.wait([ling, orm]);
+    await pumpEventQueue();
+    expect(connection.contextUnavailable, true);
+    await connection.setContext(_context('ling'), _wait);
+    expect(connection.contextUnavailable, false);
+  });
+
   test('a transport of your own is asked again if its contextChanged '
       'failed', () async {
     late _FailingOnce transport;
@@ -259,6 +281,20 @@ class _FailingOnce implements FeatureHubTransport {
     if (++asked == 1) throw StateError('no route to kwong');
     repository.notify(SSEResultState.features, const <Object>[]);
   }
+
+  @override
+  Future<void> refreshIfStale() async {}
+
+  @override
+  Future<void> close() async {}
+}
+
+class _Silent implements FeatureHubTransport {
+  @override
+  Future<void> start() async {}
+
+  @override
+  Future<void> contextChanged() async {}
 
   @override
   Future<void> refreshIfStale() async {}

@@ -679,6 +679,56 @@ void main() {
     expect(made.single.calls, ['start', 'started', 'close']);
   });
 
+  group('a context given while initializing is the one used', () {
+    late List<String?> asked;
+    late Completer<void> attached;
+    late Completer<void> arrived;
+    late FeatureHubProvider p;
+
+    setUp(() {
+      asked = [];
+      attached = Completer();
+      arrived = Completer();
+      p = FeatureHubProvider(
+        stores: [_SlowStore(attached.future)],
+        transportFactory: (target) =>
+            _ContextTransport(target, asked, arrived.future),
+      );
+    });
+    tearDown(() => p.shutdown());
+
+    final ling = EvaluationContext(targetingKey: 'ling');
+    final orm = EvaluationContext(targetingKey: 'orm');
+    String who() => p.resolveStringValue('who', 'nobody', orm).value;
+
+    for (final (name, change) in [
+      ('changed', () => p.onContextChanged(ling, orm)),
+      ('initialized again', () => p.initialize(orm)),
+    ]) {
+      test('$name while its stores attach', () async {
+        final first = p.initialize(ling);
+        await pumpEventQueue();
+        final second = change();
+        attached.complete();
+        arrived.complete();
+        await Future.wait([first, second]);
+        expect(asked, ['userkey=orm']);
+        expect(who(), 'userkey=orm');
+      });
+
+      test('$name while it starts', () async {
+        attached.complete();
+        final first = p.initialize(ling);
+        await pumpEventQueue();
+        final second = change();
+        arrived.complete();
+        await Future.wait([first, second]);
+        expect(asked, ['userkey=ling', 'userkey=orm']);
+        expect(who(), 'userkey=orm');
+      });
+    }
+  });
+
   group('with a transport of your own that is slow or broken', () {
     late _OwnTransport own;
 
@@ -1069,6 +1119,59 @@ class _WhoTransport implements fh.FeatureHubTransport {
 
   @override
   Future<void> refreshIfStale() async {}
+
+  @override
+  Future<void> close() async {}
+}
+
+/// Gives the feature "who" the context it was asked for.
+class _ContextTransport implements fh.FeatureHubTransport {
+  final fh.FeatureHubTransportTarget target;
+  final List<String?> asked;
+  final Future<void> arrived;
+
+  _ContextTransport(this.target, this.asked, this.arrived);
+
+  Future<void> _ask() async {
+    final header = target.contextHeader;
+    asked.add(header);
+    await arrived;
+    if (header != target.contextHeader) return;
+    target.repository.notify(SSEResultState.features, [
+      FeatureState(
+        id: 'who',
+        key: 'who',
+        version: 1,
+        l: false,
+        type: FeatureValueType.STRING,
+        value: header,
+      ),
+    ]);
+  }
+
+  @override
+  Future<void> start() => _ask();
+
+  @override
+  Future<void> contextChanged() => _ask();
+
+  @override
+  Future<void> refreshIfStale() async {}
+
+  @override
+  Future<void> close() async {}
+}
+
+class _SlowStore implements fh.FeatureStore {
+  final Future<void> attached;
+
+  _SlowStore(this.attached);
+
+  @override
+  Future<void> attach(fh.FeatureStoreTarget target) => attached;
+
+  @override
+  bool get connected => true;
 
   @override
   Future<void> close() async {}
