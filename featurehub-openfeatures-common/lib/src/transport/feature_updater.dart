@@ -192,13 +192,7 @@ class FeatureHubFeatureUpdater {
   /// The URL an update of [featureKey] is sent to.
   String urlFor(String featureKey) {
     final base = _host.base.endsWith('/') ? _host.base : '${_host.base}/';
-    final query = _host.query
-        .map(
-          (p) =>
-              '${Uri.encodeQueryComponent(p.key)}='
-              '${Uri.encodeQueryComponent(p.value)}',
-        )
-        .join('&');
+    final query = _host.query;
     return '${base}features/$apiKey/${Uri.encodeComponent(featureKey)}'
         '${query.isEmpty ? '' : '?$query'}';
   }

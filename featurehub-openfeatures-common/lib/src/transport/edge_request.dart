@@ -40,14 +40,15 @@ Map<String, String> withoutProtocolHeaders(Map<String, String> headers) => {
 };
 
 /// A FeatureHub Edge host split into its URL without a query string
-/// ([base]) and the query parameters it carried ([query]), in order, less
-/// any the SDK sends itself.
+/// ([base]) and the query string it carried ([query]), less any parameters
+/// the SDK sends itself.
 class EdgeHost {
   /// The host without its query string, or a `/` at its end.
   final String base;
 
-  /// The host's own query parameters (decoded), sent before the SDK's.
-  final List<MapEntry<String, String>> query;
+  /// The host's own query string, sent as it is (not decoded and encoded
+  /// again) before the SDK's parameters. Empty if it has none.
+  final String query;
 
   EdgeHost._(String base, this.query)
     : base = base.replaceFirst(RegExp(r'/+$'), '');
@@ -55,21 +56,22 @@ class EdgeHost {
   /// Splits [host].
   factory EdgeHost(String host) {
     final at = host.indexOf('?');
-    if (at < 0) return EdgeHost._(host, const []);
-    final query = <MapEntry<String, String>>[];
-    for (final part in host.substring(at + 1).split('&')) {
-      if (part.isEmpty) continue;
-      final eq = part.indexOf('=');
-      final name = Uri.decodeQueryComponent(
-        eq < 0 ? part : part.substring(0, eq),
-      );
-      if (_sdkParameters.contains(name)) continue;
-      final value = eq < 0
-          ? ''
-          : Uri.decodeQueryComponent(part.substring(eq + 1));
-      query.add(MapEntry(name, value));
+    if (at < 0) return EdgeHost._(host, '');
+    final query = host
+        .substring(at + 1)
+        .split('&')
+        .where((p) => p.isNotEmpty && !_sdkParameters.contains(_nameOf(p)));
+    return EdgeHost._(host.substring(0, at), query.join('&'));
+  }
+
+  /// The name of a query [parameter], decoded if it can be.
+  static String _nameOf(String parameter) {
+    final name = parameter.split('=').first;
+    try {
+      return Uri.decodeQueryComponent(name);
+    } on ArgumentError {
+      return name;
     }
-    return EdgeHost._(host.substring(0, at), query);
   }
 
   /// The streaming URL for [apiKey]:
@@ -85,7 +87,6 @@ class EdgeHost {
     bool xfeaturehub = false,
   }) {
     final params = [
-      ...query,
       MapEntry('contextSha', contextShaOf(xFeatureHubHeader)),
       MapEntry('sdk_version', '$edgeSdkVersion'),
       if (xfeaturehub && xFeatureHubHeader != null)
@@ -98,7 +99,7 @@ class EdgeHost {
               '${Uri.encodeQueryComponent(p.value)}',
         )
         .join('&');
-    return '$base/features/$apiKey?$encoded';
+    return '$base/features/$apiKey?${query.isEmpty ? '' : '$query&'}$encoded';
   }
 }
 

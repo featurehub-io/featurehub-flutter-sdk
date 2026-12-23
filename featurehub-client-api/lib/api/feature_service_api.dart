@@ -17,7 +17,7 @@ class FeatureServiceApi {
       {Options? options,
       String? contextSha,
       int? sdkVersion,
-      List<QueryParam> hostQuery = const []}) async {
+      String hostQuery = ''}) async {
     final response = await apiDelegate.getFeatureStates(apiKey,
         options: options,
         contextSha: contextSha,
@@ -87,22 +87,30 @@ class FeatureServiceApiDelegate {
   // apiKey required: true nullable: false ext: {}
   // contextSha required: false nullable: false ext: {}
   // sdkVersion and hostQuery are not generated: keep them if the client is
-  // regenerated. The host's own query parameters (hostQuery) come first, then
-  // apiKey, contextSha and sdk_version, in that order, so equal requests have
+  // regenerated. The host's own query string (hostQuery) comes first, as it
+  // is, then apiKey, contextSha and sdk_version, in that order, so equal requests have
   // equal URLs for a cache in front of Edge.
   Future<ApiResponse> getFeatureStates(List<String> apiKey,
       {Options? options,
       String? contextSha,
       int? sdkVersion,
-      List<QueryParam> hostQuery = const []}) async {
+      String hostQuery = ''}) async {
     // create path and map variables
     // FeatureHub Edge polls at /features (as the other SDKs request), not
     // /features/ as the generator emits from the API definition: keep this if
     // the client is regenerated
-    final __path = '/features';
+    //
+    // The API keys are encoded here as JavaScript's encodeURIComponent does
+    // (/ is %2F and * is itself): sent as query parameters, * would be %2A,
+    // which a cache in front of Edge keeps apart from the other SDKs' requests
+    final __query = [
+      if (hostQuery.isNotEmpty) hostQuery,
+      for (final key in apiKey) 'apiKey=${Uri.encodeComponent(key)}',
+    ].join('&');
+    final __path = __query.isEmpty ? '/features' : '/features?$__query';
 
     // query params
-    final queryParams = <QueryParam>[...hostQuery];
+    final queryParams = <QueryParam>[];
     final headerParams = <String, String>{}
       ..addAll(options?.headers?.cast<String, String>() ?? {});
     if (!headerParams.containsKey('Accept')) {
@@ -110,11 +118,6 @@ class FeatureServiceApiDelegate {
       headerParams['Accept'] = 'application/json';
     }
 
-    queryParams.addAll(convertParametersForCollectionFormat(
-        (p) => LocalApiClient.parameterToString(p)!,
-        'multi',
-        'apiKey',
-        apiKey));
     if (contextSha != null) {
       queryParams.addAll(convertParametersForCollectionFormat(
           (p) => LocalApiClient.parameterToString(p)!,
