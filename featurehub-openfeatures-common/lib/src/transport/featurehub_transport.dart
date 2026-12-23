@@ -261,7 +261,9 @@ class FeatureHubTransportTarget {
   ///
   /// A transport that is sent the context should notify through one of these
   /// for each request, not through [repository]: features that arrive after
-  /// the context has changed would be taken for the new context's.
+  /// the context has changed would be taken for the new context's. Take it as
+  /// the request is made: each change of context counts, so one taken before the
+  /// context changed, and changed back, is for an earlier context.
   FeatureHubReceiver receiver({required String? forContext}) =>
       FeatureHubReceiver._(this, forContext);
 }
@@ -274,12 +276,17 @@ class FeatureHubReceiver {
   /// The context this is for, in `x-featurehub` form.
   final String? contextHeader;
 
-  FeatureHubReceiver._(this._target, this.contextHeader);
+  final int _changes;
+
+  FeatureHubReceiver._(this._target, this.contextHeader)
+    : _changes = _target.repository.clientContext.changes;
 
   /// Whether the context is still the one this is for. Always true if the
   /// context is not sent ([FeatureHubTransportTarget.sendsContext]).
   bool get isCurrent =>
-      !_target.sendsContext || _target.contextHeader == contextHeader;
+      !_target.sendsContext ||
+      _target.contextHeader == contextHeader &&
+          _target.repository.clientContext.changes == _changes;
 
   /// [ClientFeatureRepository.notify], if this [isCurrent].
   void notify(SSEResultState? state, Object? data) {

@@ -67,6 +67,8 @@
   refuses to attach to a server-evaluated key, or a source with `sendContext`. The example serves `GET /features` from one.
 - The snapshot store also takes a single feature that was renamed, or has other
   strategies, at the version it holds.
+- Another store's copy of a feature from before a rename, or a change of type,
+  does not undo it in the snapshots.
 - `featuresSha`, the SHA of features' ids and versions that every FeatureHub
   SDK computes (the Redis store's), and `snapshotSha`.
 - A `featuresUrl` option, instead of a host and API key: the provider polls

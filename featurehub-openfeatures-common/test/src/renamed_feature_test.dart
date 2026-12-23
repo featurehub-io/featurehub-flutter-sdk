@@ -225,6 +225,112 @@ void main() {
     }
   }
 
+  for (final caught in [false, true]) {
+    for (final version in [1, 5]) {
+      for (final last in ['1', '2']) {
+        test('a renamed feature keeps its key when a store still has a deleted '
+            'one with it (version $version, id $last last'
+            '${caught ? ', caught' : ''})', () async {
+          hold([feature('1', 'fiona'), feature('2', 'chago')]);
+          repo.catchAndReleaseMode = caught;
+          repo.notify(SSEResultState.features, [feature('1', 'chago')]);
+          final stored = [
+            feature('1', 'fiona'),
+            feature('2', 'chago', version: version),
+          ];
+          repo.notify(
+            SSEResultState.features,
+            last == '2' ? stored : stored.reversed.toList(),
+            source: 'a-store',
+          );
+          await repo.release();
+          expect([value('fiona'), value('chago')], [null, 'from 1']);
+        });
+      }
+    }
+  }
+
+  test(
+    'a feature made again replaces one whose type a store has out of date',
+    () {
+      hold([feature('1', 'fiona')]);
+      repo.notify(SSEResultState.features, [
+        {...feature('1', 'fiona'), 'type': 'JSON'},
+      ]);
+      repo.notify(SSEResultState.features, [
+        feature('1', 'fiona'),
+        feature('2', 'fiona'),
+      ], source: 'a-store');
+      expect(value('fiona'), 'from 2');
+    },
+  );
+
+  test('after a change of context, a store\'s features for the new one are not '
+      'replaced by those held for the last', () {
+    hold([feature('1', 'chago', value: 'ling\'s')]);
+    repo.contextChanging();
+    repo.notify(SSEResultState.features, [
+      feature('1', 'fiona', value: 'orm\'s'),
+    ], source: 'a-store');
+    expect([value('fiona'), value('chago')], ['orm\'s', null]);
+    // nor, until FeatureHub has sent the new context's, by the store's own
+    repo.notify(SSEResultState.features, [
+      feature('1', 'chago', value: 'orm\'s'),
+    ], source: 'a-store');
+    expect([value('fiona'), value('chago')], [null, 'orm\'s']);
+  });
+
+  for (final reversed in [false, true]) {
+    test('a store\'s rename that is rejected does not leave its old key to '
+        'another${reversed ? ', in the other order' : ''}', () {
+      hold([
+        feature('1', 'ling', version: 3),
+        feature('2', 'orm', version: 9),
+        feature('3', 'uni'),
+      ]);
+      final stored = [
+        feature('1', 'orm', version: 4),
+        feature('3', 'ling', version: 2),
+      ];
+      repo.notify(
+        SSEResultState.features,
+        reversed ? stored.reversed.toList() : stored,
+        source: 'a-store',
+      );
+      expect(
+        [value('ling'), value('orm'), value('uni')],
+        ['from 1', 'from 2', 'from 3'],
+      );
+    });
+  }
+
+  for (final caught in [false, true]) {
+    for (final source in [featureHubEdgeSource, 'a-store']) {
+      test('the first full set after a change of context replaces what is '
+          'held, whatever the versions, from $source'
+          '${caught ? ', with catch and release' : ''}', () async {
+        hold([
+          feature('1', 'chago', version: 5, value: 'ling\'s'),
+          feature('2', 'tofu', version: 5, value: 'ling\'s'),
+        ]);
+        repo.catchAndReleaseMode = caught;
+        repo.contextChanging();
+        repo.notify(SSEResultState.features, [
+          feature('1', 'chago', version: 4, value: 'orm\'s'),
+          feature('3', 'tofu', value: 'orm\'s'),
+        ], source: source);
+        expect([value('chago'), value('tofu')], ['orm\'s', 'orm\'s']);
+        // only the first: an older version in the next is out of date
+        repo.notify(SSEResultState.features, [
+          feature('1', 'chago', version: 3, value: 'old'),
+          feature('3', 'tofu', value: 'orm\'s'),
+        ], source: source);
+        await repo.release();
+        expect(value('chago'), 'orm\'s');
+      });
+    }
+  }
+
   test('before FeatureHub has sent a full set, a store\'s rename is applied, '
       'and always from the only source', () {
     hold([]);

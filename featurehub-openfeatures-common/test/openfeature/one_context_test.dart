@@ -177,6 +177,63 @@ void main() {
     }
   }
 
+  // each change counts on its own: the header is the same as at the first, but
+  // that request was for an earlier context
+  for (final own in [false, true]) {
+    for (final mode in own ? [FeatureHubUpdateMode.passivePolling] : modes) {
+      test('changed back to a context, its first request\'s answer is not used '
+          '(${own ? 'your own server' : 'FeatureHub'}, $mode)', () async {
+        final connection = connect(mode, own: own);
+        await connection.startAndWait(_wait, context: _context('tofu'));
+        final asked = Completer<void>();
+        final answer = Completer<void>();
+        special['ling'] = (request) async {
+          if (asked.isCompleted) return false;
+          asked.complete();
+          await answer.future;
+          request.response.statusCode = 403;
+          await request.response.close();
+          return true;
+        };
+        final changes = [connection.setContext(_context('ling'), _wait)];
+        await asked.future;
+        changes
+          ..add(connection.setContext(_context('orm'), _wait))
+          ..add(connection.setContext(_context('ling'), _wait));
+        answer.complete();
+        await Future.wait(changes);
+        expect(connection.connectionFailed, false);
+        expect(connection.repository.readyness, Readyness.Ready);
+        expect(connection.repository.getString('who'), 'ling');
+        expect(requests.where((r) => userOf(r) == 'ling').length, 2);
+      });
+    }
+  }
+
+  test('a request made directly, changed back to its context meanwhile, waits '
+      'for another', () async {
+    final repo = ClientFeatureRepository()..clientContext.userKey('ling');
+    final client = FeatureHubRestClient('http://127.0.0.1:${server.port}', [
+      'env/key',
+    ], repo);
+    final answer = Completer<void>();
+    final asked = Completer<void>();
+    special['ling'] = (request) async {
+      if (asked.isCompleted) return false;
+      asked.complete();
+      await answer.future;
+      return false;
+    };
+    final request = client.request();
+    await asked.future;
+    repo.clientContext.userKey('orm').build();
+    repo.clientContext.userKey('ling').build();
+    answer.complete();
+    await request;
+    expect(requests.map(userOf), ['ling', 'ling']);
+    expect(repo.getString('who'), 'ling');
+  });
+
   test(
     'edge.stale for an earlier context is not a stale environment',
     () async {
@@ -283,6 +340,21 @@ void main() {
       expect(connection.connectionFailed, true);
       // the features held are still orm's
       expect(connection.contextUnavailable, false);
+    });
+
+    test('is for an earlier context once it has changed, also when it has '
+        'changed back', () async {
+      await start();
+      final first = target.receiver(forContext: target.contextHeader);
+      unawaited(connection.setContext(_context('orm'), _wait));
+      unawaited(connection.setContext(_context('ling'), _wait));
+      final now = target.receiver(forContext: target.contextHeader);
+      expect(first.contextHeader, now.contextHeader);
+      expect([first.isCurrent, now.isCurrent], [false, true]);
+      // building the same context again is no change
+      connection.repository.clientContext.build();
+      expect(now.isCurrent, true);
+      now.notify(SSEResultState.features, _who('ling'));
     });
 
     test('may still notify the repository directly, and with no context sent '
