@@ -9,7 +9,8 @@
   for the environment), `StrategyAttributeWellKnownNames.fhubWhenActive`, and `FeatureState.l` optional (absent or
   null is false)
 * `getFeatureStates` takes `sdkVersion`, sent as the `sdk_version` query parameter after `contextSha`, and `hostQuery`,
-  the host's own query parameters, sent first
+  the host's own query string, sent first and as it is
+* `getFeatureStates` sends a `*` in an API key as it is, not as `%2A`, as the JavaScript SDK does
 
 1.4.0
 =====

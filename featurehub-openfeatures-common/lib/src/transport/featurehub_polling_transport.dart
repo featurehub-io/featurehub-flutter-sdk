@@ -42,8 +42,8 @@ class FeatureHubRestClient {
   final bool _clientEvaluated;
   final FeatureServiceApi _api;
 
-  /// The host's own query parameters, sent before the SDK's.
-  final List<QueryParam> _hostQuery;
+  /// The host's own query string, sent before the SDK's parameters.
+  final String _hostQuery;
   final ClientFeatureRepository _repository;
   String? xFeatureHubHeader;
   bool _deadConnection = false;
@@ -107,7 +107,7 @@ class FeatureHubRestClient {
     required this.headers,
     required Dio? dio,
   }) : _clientEvaluated = isClientEvaluatedKeys(_apiKeys),
-       _hostQuery = [for (final q in host.query) QueryParam(q.key, q.value)],
+       _hostQuery = host.query,
        _api = FeatureServiceApi(
          ApiClient(
            basePath: host.base,
