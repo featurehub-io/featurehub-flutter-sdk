@@ -62,3 +62,9 @@ void validatePollInterval(Duration interval, [String name = 'pollInterval']) {
     );
   }
 }
+
+/// The longest `FeatureHubRestClient.request` waits with a server-evaluated
+/// key and no `requestTimeout`.
+///
+/// Only the SDK's tests change this.
+Duration directRequestLimit = const Duration(seconds: 10);

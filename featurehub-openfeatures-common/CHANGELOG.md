@@ -73,6 +73,11 @@ OpenFeature providers for Dart.
   change: those features are not presented as the new context's
 * Changing the context at the moment the last one's features arrive no longer takes them for the new context's, if the
   source then stops for good
+* `FeatureHubConnection.setContext` stops waiting once the connection is closed, and asked again for the same context
+  before any features have arrived, waits for them. Overtaken by another context change, it no longer throws the error of
+  its own request (a transport of your own), but waits for the newest context's features
+* `FeatureHubRestClient.request`, with a server-evaluated key, waits for the newest context's features if the context
+  changes meanwhile, and for at most `requestTimeout`, or 10 seconds without one. Readiness is `Stale` until they arrive
 * When polling, quick context changes make one request for the last context, not one each, and share a first poll or a
   refresh that has yet to be sent
 * A FeatureHub host may end in `/` when polling

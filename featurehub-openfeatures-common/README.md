@@ -130,10 +130,28 @@ close it and create a new one, with a new repository. Server-evaluated keys
 are intended for apps, browsers and batch processes. A server handling many
 users needs a client-evaluated key.
 
-The context may change when that one user's own attributes do. Until the new
-features arrive, reading the repository still gives the values from before
+The context may change when that one user's own attributes do. Change it
+with the connection's `setContext`, and await that before reading features:
+
+```dart
+final readiness = await connection.setContext(
+  mapEvaluationContext({'targetingKey': 'user-1', 'plan': 'premium'}),
+  const Duration(seconds: 10),
+);
+```
+
+It completes once the new context's features have arrived, whether polling or
+streaming, with `Ready`. It also completes, with `Stale`, after the time limit
+you give it, or if the source stops for good or the connection is closed;
+features that arrive after the time limit are still used. If you change the
+context again before then, both calls wait for the newest context's features,
+each up to its own limit. Until they arrive,
+or if the request fails, reading the repository gives the values from before
 the change (`contextChangePending` is true). Those are another user's values
 only if you break the rule above.
+
+`repository.clientContext.build()` on its own can't be awaited, and doesn't
+make readiness `Stale`, so don't use it to change a connection's context.
 
 ## Serving features from your own server
 
@@ -549,7 +567,13 @@ Or with array of values (only applicable to custom rules):
 
 You can also use `repository.clientContext.clear()` to empty your context.
 
-In all cases, you need to call `build()` followed by `featurehubApi!.request()` to re-trigger passing of the new attributes to the server for recalculation.
+In all cases, call `build()` and then `await fhConfig!.request(force: true)`, which sends the new attributes to the server
+and completes once the features for them have arrived. If you change the attributes again meanwhile, it waits for the
+newest ones' features. It throws if the request fails, or after `requestTimeout` (10 seconds if you set none; features
+that arrive after those 10 seconds are still used). Without `force`, no request is made while the features held are
+still fresh. Until the new features arrive, or if the request fails, readiness is `Stale` and reading a feature gives
+its value from before the change. With a `FeatureHubConnection`, use its `setContext` instead (see
+[Client-evaluated API keys](#client-evaluated-api-keys)).
 
 
 **Coding for percentage splits:**
