@@ -132,8 +132,11 @@ class LocalSessionStore implements FeatureStore {
         _store = {for (final f in features) f.id: f};
       case FeatureReceived(:final feature):
         _store[feature.id] = feature;
-      case FeatureDeleted(:final key):
-        _store.removeWhere((_, f) => f.key == key);
+      case FeatureDeleted(:final key, :final id):
+        // by id, as it may have been renamed, or another made with its key
+        _store.removeWhere(
+          (_, f) => id == null || f.id.isEmpty ? f.key == key : f.id == id,
+        );
     }
     _persist();
   }

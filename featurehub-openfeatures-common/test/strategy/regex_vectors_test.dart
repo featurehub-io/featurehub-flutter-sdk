@@ -31,6 +31,22 @@ void main() {
     (r'é\b', '\u00e9', false),
     (r'^[a&&b]$', '&', true),
     (r'^a{,2}$', 'a{,2}', true),
+    (r'a(?<=a)?', 'a', false),
+    (r'a(?=b)?', 'a', true),
+    // without flags \p, \P and \k are plain letters
+    (r'^\p{L}$', 'p{L}', true),
+    (r'^\p{L}$', 'o', false),
+    (r'^\pL$', 'pL', true),
+    (r'^\p{2}$', 'pp', true),
+    (r'^[\p{L}]$', 'L', true),
+    (r'^[\p{L}]$', 'o', false),
+    (r'^\P{L}$', 'P{L}', true),
+    (r'^\P{L}$', '1', false),
+    (r'^\k$', 'k', true),
+    (r'^\k<a>$', 'k<a>', true),
+    (r'^.$', '🍍', false),
+    (r'^..$', '🍍', true),
+    ('^[🍍]\$', '🍍', false),
   ]) {
     test('$pattern ${matches ? 'matches' : 'does not match'} '
         '${Uri.encodeComponent(supplied)}', () {
@@ -45,6 +61,44 @@ void main() {
                 type: RolloutStrategyFieldType.STRING,
                 fieldName: 'shop',
                 values: [pattern],
+              ),
+            ],
+          ),
+        ],
+        'key',
+        'fv',
+        MapStrategyContext({'shop': supplied}),
+      );
+      expect(applied.matched, matches);
+    });
+  }
+
+  // unicode_vectors: code units are compared, never Unicode equivalence
+  for (final (conditional, value, supplied, matches) in [
+    (RolloutStrategyAttributeConditional.EQUALS, '\u00e9', 'e\u0301', false),
+    (RolloutStrategyAttributeConditional.NOT_EQUALS, '\u00e9', 'e\u0301', true),
+    (
+      RolloutStrategyAttributeConditional.ENDS_WITH,
+      '\u00e9',
+      'cafe\u0301',
+      false,
+    ),
+    (RolloutStrategyAttributeConditional.STARTS_WITH, 'e', 'e\u0301', true),
+    (RolloutStrategyAttributeConditional.INCLUDES, '\u0301', 'e\u0301', true),
+  ]) {
+    test('$conditional ${Uri.encodeComponent(value)}: '
+        '${Uri.encodeComponent(supplied)} is $matches', () {
+      final applied = const ApplyFeature().apply(
+        [
+          FeatureRolloutStrategy(
+            id: 'unicode',
+            value: 'matched',
+            attributes: [
+              FeatureRolloutStrategyAttribute(
+                conditional: conditional,
+                type: RolloutStrategyFieldType.STRING,
+                fieldName: 'shop',
+                values: [value],
               ),
             ],
           ),

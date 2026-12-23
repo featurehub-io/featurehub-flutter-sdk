@@ -10,8 +10,8 @@ import 'package:featurehub_openfeatures_common/featurehub_openfeatures_common.da
 import 'package:test/test.dart';
 
 /// A transport over a WebSocket, as the README describes: the server sends
-/// FeatureHub's events as `{"event": ..., "data": ...}` messages, and is
-/// sent the context (`{"context": {...}}`) when it changes.
+/// FeatureHub's events as `{"event": ..., "data": ...}` messages, with the
+/// `contextHeader` each is for, and is sent the context when it changes.
 class WebSocketTransport implements FeatureHubTransport {
   final FeatureHubTransportTarget target;
   WebSocket? _socket;
@@ -27,16 +27,23 @@ class WebSocketTransport implements FeatureHubTransport {
     _socket = socket;
     socket.listen((message) {
       final json = jsonDecode(message as String) as Map<String, dynamic>;
-      target.repository.notify(
-        SSEResultStateExtension.fromJson(json['event']),
-        json['data'],
-      );
+      // ignored if the context has changed since it was sent
+      target
+          .receiver(forContext: json['contextHeader'] as String?)
+          .notify(
+            SSEResultStateExtension.fromJson(json['event']),
+            json['data'],
+          );
     }, onDone: () => target.repository.notify(SSEResultState.bye, null));
     _sendContext();
   }
 
-  void _sendContext() =>
-      _socket?.add(jsonEncode({'context': target.contextAttributes}));
+  void _sendContext() => _socket?.add(
+    jsonEncode({
+      'context': target.contextAttributes,
+      'contextHeader': target.contextHeader,
+    }),
+  );
 
   @override
   Future<void> contextChanged() async => _sendContext();
@@ -52,6 +59,9 @@ class WebSocketTransport implements FeatureHubTransport {
 class _Server {
   late HttpServer _server;
   final sockets = <WebSocket>[];
+
+  /// The context last sent.
+  String? contextHeader;
   final headers = <HttpHeaders>[];
 
   String get url => 'ws://127.0.0.1:${_server.port}/ws';
@@ -72,13 +82,15 @@ class _Server {
       final socket = await WebSocketTransformer.upgrade(request);
       sockets.add(socket);
       socket.listen((message) {
-        final context =
-            (jsonDecode(message as String) as Map)['context'] as Map;
+        final sent = jsonDecode(message as String) as Map;
+        final context = sent['context'] as Map;
+        contextHeader = sent['contextHeader'] as String?;
         final userkey = (context['userkey'] as List?)?.single as String?;
         socket.add(
           jsonEncode({
             'event': 'features',
             'data': [who(userkey)],
+            'contextHeader': contextHeader,
           }),
         );
       });
@@ -87,7 +99,7 @@ class _Server {
 
   void push(Map<String, Object?> message) {
     for (final s in sockets) {
-      s.add(jsonEncode(message));
+      s.add(jsonEncode({...message, 'contextHeader': contextHeader}));
     }
   }
 
@@ -138,6 +150,13 @@ void main() {
 
     // updates pushed by the server
     server.push({'event': 'feature', 'data': _Server.who('june', version: 2)});
+    await Future<void>.delayed(const Duration(milliseconds: 100));
+    expect(connection.repository.evaluate('who').value, 'june');
+
+    // one for an earlier context is not
+    server
+      ..contextHeader = 'userkey=fred'
+      ..push({'event': 'feature', 'data': _Server.who('fred', version: 3)});
     await Future<void>.delayed(const Duration(milliseconds: 100));
     expect(connection.repository.evaluate('who').value, 'june');
 

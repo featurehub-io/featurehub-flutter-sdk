@@ -82,6 +82,9 @@ final class FeatureHubProvider
   /// Makes the streaming connections on Android and iOS (`dart:io`), for
   /// example configured with a proxy. By default one is created. Browsers
   /// use their own `EventSource`.
+  ///
+  /// One that adds headers itself must not add `x-featurehub` or
+  /// `Last-Event-ID`: they are the SDK's own, and it cannot remove them.
   final http.Client? httpClient;
 
   /// Creates your own transport, replacing the built-in ones: over
@@ -296,6 +299,67 @@ final class FeatureHubProvider
 
   Future<void>? _initializing;
 
+  /// The last context given, if FeatureHub cannot represent it: for a
+  /// provider that sends the context, the error every resolution gives until
+  /// a valid one is.
+  fh.InvalidContextException? _invalidContext;
+
+  /// How many invalid contexts have been given: a change (or initialization)
+  /// that was in progress when one was does not report its end.
+  int _invalidContexts = 0;
+
+  /// Initialization was given an invalid context, so nothing has started: the
+  /// next valid one starts it.
+  bool _awaitingContext = false;
+
+  /// The source stopped for good while the context was invalid: reported once
+  /// a valid one has been given.
+  fh.StaleCause? _staleUnreported;
+
+  /// The context last asked for, and how long ago.
+  String? _askedFor;
+  final _asked = Stopwatch();
+
+  /// How long to wait for the features for the context with [header]: asked
+  /// for again, what is left of [waitForReady], so repeating a change does not
+  /// put off its timeout. Once that has passed, asking is a new try.
+  Duration _waitFor(String? header) {
+    final left = waitForReady - _asked.elapsed;
+    if (_asked.isRunning && header == _askedFor && left > Duration.zero) {
+      return left;
+    }
+    _askedFor = header;
+    _asked
+      ..reset()
+      ..start();
+    return waitForReady;
+  }
+
+  void _rejectContext(fh.InvalidContextException e) {
+    _invalidContext = e;
+    _invalidContexts++;
+    _tracker?.contextLate = false;
+    _emit(
+      ProviderEventType.error,
+      message: e.message,
+      errorCode: ErrorCode.invalidContext,
+    );
+  }
+
+  /// Reports the end of a context change, unless an invalid context has been
+  /// given since there were [invalidContexts].
+  void _contextChanged(int invalidContexts) {
+    if (invalidContexts != _invalidContexts) return;
+    _emit(ProviderEventType.contextChanged);
+    final cause = _staleUnreported;
+    final connection = _connection;
+    _staleUnreported = null;
+    if (cause != null && connection != null) _reportStale(connection, cause);
+  }
+
+  void _reportStale(fh.FeatureHubConnection connection, fh.StaleCause cause) =>
+      _emit(ProviderEventType.stale, message: _staleMessage(connection, cause));
+
   /// The context the connection will start with, until it starts.
   fh.MappedContext? _startContext;
 
@@ -324,15 +388,15 @@ final class FeatureHubProvider
       try {
         initialContext = fh.mapEvaluationContext(_contextMap(context));
       } on fh.InvalidContextException catch (e) {
-        _emit(
-          ProviderEventType.error,
-          message: e.message,
-          errorCode: ErrorCode.invalidContext,
-        );
+        _awaitingContext = _connection == null;
+        _rejectContext(e);
         return;
       }
     }
 
+    _awaitingContext = false;
+    _invalidContext = null;
+    _staleUnreported = null;
     _startContext = initialContext;
     // one still waiting for features, along with what its stores follow
     if (_connection case final earlier?) await _abandon(earlier);
@@ -384,8 +448,9 @@ final class FeatureHubProvider
     _startContext = null;
     if (!_shutDown) {
       try {
+        _asked.stop();
         readiness = await connection.startAndWait(
-          waitForReady,
+          _waitFor(startContext?.header),
           context: startContext,
         );
       } catch (e, s) {
@@ -416,14 +481,17 @@ final class FeatureHubProvider
     if (readiness != fh.Readyness.Ready &&
         !(readiness == fh.Readyness.Stale && stopped)) {
       final fatal = readiness == fh.Readyness.Failed;
-      _emit(
-        ProviderEventType.error,
-        message: fatal
-            ? _rejected(connection)
-            : '${connection.sourceDescription} did not become ready within '
-                  '$waitForReady.',
-        errorCode: fatal ? ErrorCode.providerFatal : ErrorCode.general,
-      );
+      // (running out of time is not reported for an invalid context)
+      if (fatal || _invalidContext == null) {
+        _emit(
+          ProviderEventType.error,
+          message: fatal
+              ? _rejected(connection)
+              : '${connection.sourceDescription} did not become ready within '
+                    '$waitForReady.',
+          errorCode: fatal ? ErrorCode.providerFatal : ErrorCode.general,
+        );
+      }
       if (fatal) {
         await _abandon(connection);
       } else if (!_shutDown) {
@@ -448,14 +516,14 @@ final class FeatureHubProvider
     _tracker = fh.ProviderStateTracker(
       connection.repository,
       // a permanent stop after features: keep resolving from the last ones
-      onStale: (cause) => _emit(
-        ProviderEventType.stale,
-        message: _staleMessage(connection, cause),
-      ),
+      onStale: (cause) => _invalidContext == null
+          ? _reportStale(connection, cause)
+          : _staleUnreported = cause,
       onFlagsChanged: (keys) =>
           _emit(ProviderEventType.configurationChanged, flagsChanged: keys),
     );
-    _emit(ProviderEventType.ready);
+    // (an invalid context given meanwhile is still the current one)
+    if (_invalidContext == null) _emit(ProviderEventType.ready);
   }
 
   /// The source rejected the provider after initialization had timed out.
@@ -508,7 +576,8 @@ final class FeatureHubProvider
     EvaluationContext newContext,
   ) async {
     final connection = _connection;
-    if (clientEvaluated || (connection == null && _startContext == null)) {
+    final started = connection != null || _startContext != null;
+    if (clientEvaluated || !started && !_awaitingContext) {
       // client-evaluated features are evaluated against each new context
       _emit(ProviderEventType.contextChanged);
       return;
@@ -518,11 +587,17 @@ final class FeatureHubProvider
     try {
       mapped = fh.mapEvaluationContext(_contextMap(newContext));
     } on fh.InvalidContextException catch (e) {
-      _emit(
-        ProviderEventType.error,
-        message: e.message,
-        errorCode: ErrorCode.invalidContext,
-      );
+      // no request is made for it, and the connection keeps the last valid one
+      _rejectContext(e);
+      return;
+    }
+    _invalidContext = null;
+    final invalidContexts = _invalidContexts;
+
+    if (!started) {
+      // initialized with an invalid context: this one starts it
+      await initialize(newContext);
+      if (_ready) _contextChanged(invalidContexts);
       return;
     }
 
@@ -530,7 +605,7 @@ final class FeatureHubProvider
       // not started yet: start with this context instead
       _startContext = mapped;
       await _initializing;
-      _emit(ProviderEventType.contextChanged);
+      _contextChanged(invalidContexts);
       return;
     }
 
@@ -538,7 +613,7 @@ final class FeatureHubProvider
       // the source has stopped for good: nothing is fetched, and the last
       // features serve only the context they belong to
       await connection.setContext(mapped, waitForReady);
-      _emit(ProviderEventType.contextChanged);
+      _contextChanged(invalidContexts);
       return;
     }
 
@@ -546,10 +621,11 @@ final class FeatureHubProvider
     _tracker?.contextLate = false;
     // if the source fails for good meanwhile, the provider goes stale and
     // the last features serve only the context they belong to
-    await connection.setContext(mapped, waitForReady);
+    await connection.setContext(mapped, _waitFor(mapped.header));
+    if (invalidContexts != _invalidContexts) return;
     // the features may still arrive: the application must then be told
     _tracker?.contextLate = connection.contextChangePending;
-    _emit(ProviderEventType.contextChanged);
+    _contextChanged(invalidContexts);
   }
 
   static String _staleMessage(
@@ -639,6 +715,11 @@ final class FeatureHubProvider
     final connection = _connection;
     fh.FeatureHubResolution<T> resolution;
 
+    final invalid = _invalidContext;
+    if (invalid != null) {
+      return _details(fh.invalidContextResolution(defaultValue, invalid));
+    }
+
     // resolution is synchronous: refresh for the next one. (Also when no
     // features arrived in time, as nothing else asks for them again)
     if (connection != null &&
@@ -686,15 +767,19 @@ final class FeatureHubProvider
       }
     }
 
-    return ResolutionDetails<T>(
-      value: resolution.value,
-      reason: resolution.reason,
-      variant: resolution.variant,
-      errorCode: _errorCode(resolution.errorCode),
-      errorMessage: resolution.errorMessage,
-      flagMetadata: resolution.flagMetadata,
-    );
+    return _details(resolution);
   }
+
+  static ResolutionDetails<T> _details<T>(
+    fh.FeatureHubResolution<T> resolution,
+  ) => ResolutionDetails<T>(
+    value: resolution.value,
+    reason: resolution.reason,
+    variant: resolution.variant,
+    errorCode: _errorCode(resolution.errorCode),
+    errorMessage: resolution.errorMessage,
+    flagMetadata: resolution.flagMetadata,
+  );
 
   static ErrorCode? _errorCode(fh.ResolutionErrorCode? code) => switch (code) {
     null => null,

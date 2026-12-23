@@ -473,6 +473,30 @@ void main() {
       expect(repo.evaluate('key-a').value, 'from elsewhere');
     });
 
+    // FeatureHub renames a feature without giving it a new version, so Redis
+    // is not written, and still has the old key
+    for (final full in [true, false]) {
+      test('does not undo a rename FeatureHub sent, by '
+          '${full ? 'a full set' : 'a single feature'}', () async {
+        final old = _feature('a', 1, key: 'fiona');
+        final renamed = _feature('a', 1, key: 'chago');
+        await store.attach(target());
+        repo.notify(SSEResultState.features, [old]);
+        await _settle();
+        full
+            ? repo.notify(SSEResultState.features, [renamed])
+            : repo.notify(SSEResultState.feature, renamed);
+        await _settle();
+        external([old, _feature('b', 1)]);
+        await store.refresh();
+        expect(repo.getString('key-b'), 'b-v1');
+        expect(
+          [repo.getString('fiona'), repo.getString('chago')],
+          [null, 'a-v1'],
+        );
+      });
+    }
+
     test('does nothing when Redis has not changed', () async {
       external([_feature('a', 1)]);
       await store.attach(target());

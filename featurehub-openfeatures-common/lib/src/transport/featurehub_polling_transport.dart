@@ -415,7 +415,9 @@ class FeatureHubRestClient {
       } on ApiException catch (e) {
         // the client throws for error statuses
         if (!_isRejection(e.code)) rethrow;
-        _rejected(e.code);
+        // (of an earlier context's request: the new one's finds out for
+        // itself, as nothing of an earlier context's is used)
+        if (xFeatureHubHeader == sentHeader) _rejected(e.code);
       }
     }
 

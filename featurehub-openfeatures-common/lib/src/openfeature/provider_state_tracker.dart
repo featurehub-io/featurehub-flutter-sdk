@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:featurehub_client_api/api.dart';
 
+import '../feature_decoding.dart';
 import '../repository.dart';
 
 /// Why a provider went stale (see [ProviderStateTracker]).
@@ -39,7 +40,7 @@ class ProviderStateTracker {
   final void Function(List<String> flagsChanged) onFlagsChanged;
 
   final _subscriptions = <StreamSubscription<Object?>>[];
-  Map<String, _Seen> _seen;
+  Map<String, FeatureState> _seen;
   int _contexts;
   bool _stale = false;
   bool _contextLate = false;
@@ -95,16 +96,8 @@ class ProviderStateTracker {
     onStale(cause);
   }
 
-  static Map<String, _Seen> _current(ClientFeatureRepository repo) => {
-    for (final fs in repo.featureStates)
-      fs.key: (
-        version: fs.version,
-        id: fs.id,
-        type: fs.type,
-        locked: fs.l == true,
-        value: fs.value,
-        strategy: fs.v,
-      ),
+  static Map<String, FeatureState> _current(ClientFeatureRepository repo) => {
+    for (final fs in repo.featureStates) fs.key: fs,
   };
 
   void _changed() {
@@ -112,8 +105,11 @@ class ProviderStateTracker {
     // another context's features have other values, though none has changed
     final newContext = _contexts != repository.contextsReceived;
     _contexts = repository.contextsReceived;
-    bool same(_Seen? a, _Seen b) =>
-        newContext ? a?.version == b.version && a?.id == b.id : a == b;
+    bool same(FeatureState? a, FeatureState b) =>
+        a != null &&
+        (newContext
+            ? a.version == b.version && a.id == b.id
+            : sameFeature(a, b));
     final late = _contextLate && repository.readyness == Readyness.Ready;
     if (late) _contextLate = false;
     final changed = <String>{
@@ -134,13 +130,3 @@ class ProviderStateTracker {
     _subscriptions.clear();
   }
 }
-
-/// What of a feature is a change to report when it differs.
-typedef _Seen = ({
-  int version,
-  String id,
-  FeatureValueType? type,
-  bool locked,
-  Object? value,
-  String? strategy,
-});

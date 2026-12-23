@@ -68,7 +68,15 @@ OpenFeature providers for Dart.
 * Two quick context changes on a server-evaluated streaming key no longer leave the first one's stream open (`dart:io`)
 * A late deletion of a feature that has been made again with the same key leaves the new one. A deletion is matched by id,
   or by key if either has none
-* A different lock at the same version is applied
+* A different lock, or different rollout strategies, at the same version are applied, and reported as a change
+* A renamed feature moves to its new key, by a single update as by a full set, though FeatureHub gives it no new
+  version. Its old key then has no value, and a deletion finds it by its id under either key.
+  A store's copy from before a rename, or a change of type, does not undo it
+* A rejection (a 4xx) of a request for an earlier context no longer stops polling for the new one
+* `FeatureHubTransportTarget.receiver`: a transport of your own can say which context its features are for, so that late
+  ones are ignored. One that is sent the context should notify through it
+* `x-featurehub`, `If-None-Match` and `Last-Event-ID` set as default headers of your own `Dio` are not sent
+* `sameFeature` and `sameStrategies` compare features as the repository does
 * `FeatureHubConnection.start` for a context other than the one an earlier `setContext` fetched features for is a context
   change: those features are not presented as the new context's
 * Changing the context at the moment the last one's features arrive no longer takes them for the new context's, if the

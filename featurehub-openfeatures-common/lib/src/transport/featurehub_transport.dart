@@ -32,7 +32,10 @@ enum FeatureHubUpdateMode {
 ///
 /// A transport is created with a [FeatureHubTransportTarget], and gives the
 /// features to its [FeatureHubTransportTarget.repository] with
-/// [ClientFeatureRepository.notify]:
+/// [ClientFeatureRepository.notify]. One that is sent the context
+/// ([FeatureHubTransportTarget.sendsContext]) should make the same calls on a
+/// [FeatureHubTransportTarget.receiver] for each request or connection
+/// instead, so that what arrives after the context has changed is ignored:
 ///
 /// - `notify(SSEResultState.features, features)`: the full set of features
 ///   (a `List<FeatureState>`, or their JSON). The first makes the repository
@@ -215,7 +218,8 @@ class FeatureHubTransportTarget {
   final Dio? dio;
 
   /// The [http.Client] given for streaming (for example configured with a
-  /// proxy), if any.
+  /// proxy), if any. One that adds headers itself must not add
+  /// `x-featurehub` or `Last-Event-ID`, which the SDK cannot remove.
   final http.Client? httpClient;
 
   /// True if the source is told the context, so it gives features evaluated
@@ -250,4 +254,40 @@ class FeatureHubTransportTarget {
   /// context, or it is not sent).
   String? get contextHeader =>
       sendsContext ? repository.clientContext.generateHeader() : null;
+
+  /// Takes what a request or connection for the context [forContext] (the
+  /// [contextHeader] it was made with) brings, and ignores all of it once the
+  /// context has changed.
+  ///
+  /// A transport that is sent the context should notify through one of these
+  /// for each request, not through [repository]: features that arrive after
+  /// the context has changed would be taken for the new context's.
+  FeatureHubReceiver receiver({required String? forContext}) =>
+      FeatureHubReceiver._(this, forContext);
+}
+
+/// Gives a repository what one context's request or connection brings, as
+/// long as that is still the context (see [FeatureHubTransportTarget.receiver]).
+class FeatureHubReceiver {
+  final FeatureHubTransportTarget _target;
+
+  /// The context this is for, in `x-featurehub` form.
+  final String? contextHeader;
+
+  FeatureHubReceiver._(this._target, this.contextHeader);
+
+  /// Whether the context is still the one this is for. Always true if the
+  /// context is not sent ([FeatureHubTransportTarget.sendsContext]).
+  bool get isCurrent =>
+      !_target.sendsContext || _target.contextHeader == contextHeader;
+
+  /// [ClientFeatureRepository.notify], if this [isCurrent].
+  void notify(SSEResultState? state, Object? data) {
+    if (isCurrent) _target.repository.notify(state, data);
+  }
+
+  /// [ClientFeatureRepository.markEnvironmentStale], if this [isCurrent].
+  void markEnvironmentStale() {
+    if (isCurrent) _target.repository.markEnvironmentStale();
+  }
 }

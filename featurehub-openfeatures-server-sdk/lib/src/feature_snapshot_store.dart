@@ -109,12 +109,7 @@ class FeatureSnapshotStore implements FeatureStore {
       case FeatureReceived(:final feature):
         final held = _copy[feature.id];
         if (held != null &&
-            (held.version > feature.version ||
-                (held.version == feature.version &&
-                    held.value == feature.value &&
-                    held.v == feature.v &&
-                    held.l == feature.l &&
-                    held.type == feature.type))) {
+            (held.version > feature.version || sameFeature(held, feature))) {
           return;
         }
         _copy[feature.id] = feature.copyWith();

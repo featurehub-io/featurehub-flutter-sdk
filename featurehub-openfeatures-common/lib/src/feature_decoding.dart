@@ -1,3 +1,4 @@
+import 'package:collection/collection.dart';
 import 'package:featurehub_client_api/api.dart';
 
 /// A feature from its JSON, as [FeatureState.fromJson], except that a rollout
@@ -26,6 +27,60 @@ List<FeatureState> decodeFeatureStates(List<dynamic> json) => [
   for (final feature in json)
     decodeFeatureState(Map<String, dynamic>.from(feature as Map)),
 ];
+
+/// True if [a] and [b] are the same, so one is no change from the other: the
+/// same version, value, `v`, lock, id, key, type and strategies.
+bool sameFeature(FeatureState a, FeatureState b) =>
+    identical(a, b) ||
+    a.version == b.version &&
+        a.value == b.value &&
+        a.v == b.v &&
+        (a.l == true) == (b.l == true) &&
+        a.id == b.id &&
+        a.key == b.key &&
+        a.type == b.type &&
+        sameStrategies(a.strategies, b.strategies);
+
+/// True if [a] and [b] have the same content in the same order. Null and
+/// empty are both no strategies.
+bool sameStrategies(
+  List<FeatureRolloutStrategy>? a,
+  List<FeatureRolloutStrategy>? b,
+) => _sameList(
+  a,
+  b,
+  (x, y) =>
+      x.id == y.id &&
+      x.percentage == y.percentage &&
+      x.value == y.value &&
+      _sameList(x.percentageAttributes, y.percentageAttributes, _equal) &&
+      _sameList(x.attributes, y.attributes, _sameAttribute),
+);
+
+bool _sameAttribute(
+  FeatureRolloutStrategyAttribute a,
+  FeatureRolloutStrategyAttribute b,
+) => a is UnknownStrategyAttribute || b is UnknownStrategyAttribute
+    ? a is UnknownStrategyAttribute &&
+          b is UnknownStrategyAttribute &&
+          const DeepCollectionEquality().equals(a._json, b._json)
+    : a.id == b.id &&
+          a.fieldName == b.fieldName &&
+          a.conditional == b.conditional &&
+          a.type == b.type &&
+          _sameList(a.values, b.values, _equal);
+
+bool _equal(Object? a, Object? b) => a == b;
+
+bool _sameList<T>(List<T>? a, List<T>? b, bool Function(T, T) same) {
+  if (identical(a, b)) return true;
+  final length = a?.length ?? 0;
+  if (length != (b?.length ?? 0)) return false;
+  for (var i = 0; i < length; i++) {
+    if (!same(a![i], b![i])) return false;
+  }
+  return true;
+}
 
 FeatureRolloutStrategy _strategy(Map<String, dynamic> json) {
   final attributes = json['attributes'];
