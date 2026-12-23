@@ -382,7 +382,9 @@ class RedisFeatureStore implements SharedFeatureStore {
         removes = () => [...seen, ..._leftOut(features, _lastFeatures)];
       case FeatureReceived(:final feature):
         final known = _known;
-        if (known != null) _known = _merge([feature], known);
+        if (known != null) {
+          _known = _asSent(_merge([feature], known), [feature]);
+        }
         _unwritten = _merge([feature], _unwritten);
         _sentAgain([feature]);
         handler = () => _storeFeatures([feature]);
@@ -518,7 +520,10 @@ class RedisFeatureStore implements SharedFeatureStore {
         return;
       }
       _settle(features);
-      final known = _known = _merge(_unwritten, _withoutUnremoved(features));
+      final known = _known = _asSent(
+        _merge(_unwritten, _withoutUnremoved(features)),
+        _known,
+      );
       _target!.repository.notify(
         SSEResultState.features,
         known,
@@ -552,6 +557,20 @@ class RedisFeatureStore implements SharedFeatureStore {
       }
     }
     return merged.values.toList();
+  }
+
+  /// [features], with those that [sent] has at the same version as they are
+  /// there. FeatureHub renames a feature, or changes its type, without giving
+  /// it a new version, so Redis may still have it as it was.
+  static List<FeatureState> _asSent(
+    List<FeatureState> features,
+    List<FeatureState>? sent,
+  ) {
+    final byId = {for (final f in sent ?? const <FeatureState>[]) f.id: f};
+    return [
+      for (final f in features)
+        if (byId[f.id] case final s? when _version(s) == _version(f)) s else f,
+    ];
   }
 
   /// By id if there is one: a feature made again with the same key has a new

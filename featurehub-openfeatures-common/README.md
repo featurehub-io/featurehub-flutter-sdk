@@ -315,7 +315,9 @@ holds:
   `dio` and `httpClient`;
 - `sendsContext`, and the context to fetch for, as `contextAttributes`
   (`{'userkey': ['fred'], ...}`) or `contextHeader` (FeatureHub's
-  `x-featurehub` form).
+  `x-featurehub` form);
+- `receiver(forContext: contextHeader)`, which takes what one context's
+  request or connection brings, and ignores it once the context has changed.
 
 A transport implements four methods:
 
@@ -326,7 +328,12 @@ A transport implements four methods:
 | `refreshIfStale()` | Passive mode: fetch if the features are older than `pollInterval`. Called as flags are resolved. Otherwise do nothing. |
 | `close()` | Stop, and release any connections. It may be called more than once, and again after a `start()` that was still running. |
 
-It gives what it receives to the repository with `notify`:
+It gives what it receives to the repository with `notify`. A transport that is
+sent the context (`sendsContext`) should call `notify`, and
+`markEnvironmentStale`, on a `receiver` for each request or connection instead,
+made with the `contextHeader` it sent. Features fetched for one context can
+arrive after it has changed; given to the repository directly, they would be
+taken for the new context's.
 
 | Call | When |
 |---|---|
@@ -347,7 +354,8 @@ stop. Other `config` events are ignored. `FeatureSnapshot.from` reads the snapsh
 server serves.
 
 A WebSocket transport, whose server sends `{"event": ..., "data": ...}`
-messages and is sent the context when it changes, looks like this (it is
+messages, with the `contextHeader` each is for, and is sent the context when it
+changes, looks like this (it is
 also a test, in `test/openfeature/custom_transport_test.dart`):
 
 ```dart
@@ -367,18 +375,25 @@ class WebSocketTransport implements FeatureHubTransport {
     socket.listen(
       (message) {
         final json = jsonDecode(message as String) as Map<String, dynamic>;
-        target.repository.notify(
-          SSEResultStateExtension.fromJson(json['event']),
-          json['data'],
-        );
+        // ignored if the context has changed since it was sent
+        target
+            .receiver(forContext: json['contextHeader'] as String?)
+            .notify(
+              SSEResultStateExtension.fromJson(json['event']),
+              json['data'],
+            );
       },
       onDone: () => target.repository.notify(SSEResultState.bye, null),
     );
     _sendContext();
   }
 
-  void _sendContext() =>
-      _socket?.add(jsonEncode({'context': target.contextAttributes}));
+  void _sendContext() => _socket?.add(
+    jsonEncode({
+      'context': target.contextAttributes,
+      'contextHeader': target.contextHeader,
+    }),
+  );
 
   @override
   Future<void> contextChanged() async => _sendContext();

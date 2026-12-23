@@ -36,10 +36,14 @@ const _protocolHeaders = {'x-featurehub', 'if-none-match', 'last-event-id'};
 /// the SDK's protocol headers, in any case: `x-featurehub`, `If-None-Match`
 /// and `Last-Event-ID` are never sent from them, whether or not the SDK
 /// sends its own (featurehub-protocol.yaml featurehub_edge.extra_headers).
-Map<String, String> withoutProtocolHeaders(Map<String, String> headers) => {
+Map<String, V> withoutProtocolHeaders<V>(Map<String, V> headers) => {
   for (final MapEntry(:key, :value) in headers.entries)
-    if (!_protocolHeaders.contains(key.toLowerCase())) key: value,
+    if (!isProtocolHeader(key)) key: value,
 };
+
+/// Whether [name] is one of the SDK's protocol headers, in any case.
+bool isProtocolHeader(String name) =>
+    _protocolHeaders.contains(name.toLowerCase());
 
 /// A FeatureHub Edge host split into its URL without a query string
 /// ([base]) and the query string it carried ([query]), less any parameters

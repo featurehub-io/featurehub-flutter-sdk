@@ -6,6 +6,8 @@ library;
 
 import 'package:dio/dio.dart';
 
+import 'edge_request.dart' show isProtocolHeader, withoutProtocolHeaders;
+
 /// Anything a query can't have: any other character than these, or a `%`
 /// that is not an escape. Every SDK encodes exactly these
 /// (featurehub_edge.request_url.invalid_characters).
@@ -159,14 +161,21 @@ class _ExactUri implements Uri {
   );
 }
 
-/// [dio], sending the URL of each request exactly as given: everything else (its options, interceptors and adapter) is [dio]'s.
+/// [dio], sending the URL of each request exactly as given, and none of the
+/// SDK's protocol headers from [dio]'s default headers: everything else (its
+/// other options, interceptors and adapter) is [dio]'s.
 class ExactUriDio with DioMixin implements Dio {
   final Dio _dio;
 
   ExactUriDio(this._dio);
 
   @override
-  BaseOptions get options => _dio.options;
+  BaseOptions get options {
+    final own = _dio.options;
+    return own.headers.keys.any(isProtocolHeader)
+        ? own.copyWith(headers: withoutProtocolHeaders(own.headers))
+        : own;
+  }
 
   @override
   set options(BaseOptions options) => _dio.options = options;

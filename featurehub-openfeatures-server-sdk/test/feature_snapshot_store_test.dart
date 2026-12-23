@@ -87,6 +87,28 @@ Future<(ClientFeatureRepository, FeatureSnapshotStore)> _store(
 }
 
 void main() {
+  test('a single feature renamed, or with other strategies, at the version '
+      'held replaces it', () async {
+    final (repository, store) = await _store([_colour()]);
+    addTearDown(store.close);
+    FeatureState served() =>
+        store.featureSnapshot(includeStrategies: true).snapshot.features.single;
+    repository.notify(
+      SSEResultState.feature,
+      _colour().copyWith()..key = 'colour-kwong',
+    );
+    await _pump();
+    expect(served().key, 'colour-kwong');
+    repository.notify(
+      SSEResultState.feature,
+      _colour().copyWith()
+        ..key = 'colour-kwong'
+        ..strategies = [_colour().strategies!.single..value = 'juad'],
+    );
+    await _pump();
+    expect(served().strategies!.single.value, 'juad');
+  });
+
   test('featuresSha matches the other SDKs', () {
     // computed by the TypeScript SDK
     expect(

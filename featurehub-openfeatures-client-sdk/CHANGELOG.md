@@ -45,6 +45,12 @@
   `passivePolling` it asks again when a flag is read.
 - When a context change times out and its features arrive later, the provider
   reports `configurationChanged` for every flag.
+- With a server-evaluated key (or `sendContext`), a context FeatureHub cannot
+  represent makes every flag resolve to its default with `INVALID_CONTEXT`
+  until a valid one is given, and a change in progress no longer ends that
+  error. A provider initialized with one starts with the next valid context.
+- Asking again for a context whose features are still awaited waits only for
+  what is left of `waitForReady`.
 - A `featuresUrl` option, instead of `host` and `apiKey`: the provider polls
   (or passively refreshes) the features from your own server's API, which by
   default evaluates them for the context sent as query parameters

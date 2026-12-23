@@ -89,6 +89,9 @@ class FeatureHubProvider
 
   /// Makes the streaming connections, for example configured with a proxy.
   /// By default one is created.
+  ///
+  /// One that adds headers itself must not add `x-featurehub` or
+  /// `Last-Event-ID`: they are the SDK's own, and it cannot remove them.
   final http.Client? httpClient;
 
   /// Creates your own transport, replacing the built-in ones: over

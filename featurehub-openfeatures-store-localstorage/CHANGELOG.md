@@ -10,3 +10,5 @@
 - With a server-evaluated key (or a features server sent the context), each
   context's features are stored apart (the key ends `?contextSha=<sha>`),
   and a start loads only those of its own context.
+- A deleted feature is removed by its id, so a renamed one is too, and one made
+  again with its key is kept.

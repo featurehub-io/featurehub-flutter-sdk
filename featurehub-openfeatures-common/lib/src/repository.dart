@@ -266,6 +266,9 @@ class ClientFeatureRepository {
   /// source: on [release] each replaces another feature with its key.
   final Set<String> _caughtFromSource = {};
 
+  /// FeatureHub has sent a full set (see [_notOutdated]).
+  bool _sourceSetReceived = false;
+
   /// A context change is in progress: the next full set is its features.
   bool _contextChanging = false;
 
@@ -439,7 +442,8 @@ class ClientFeatureRepository {
   /// A full set replaces a held feature with a newer one. One from FeatureHub
   /// (the default [source]) also replaces a held feature that has the same key
   /// and another id, whatever their versions: the held one was deleted, and
-  /// another made with its key. With [replace], for a store that is the only
+  /// another made with its key. A feature whose id is held under another key
+  /// has been renamed: it moves to its new key. With [replace], for a store that is the only
   /// source of features (see [SharedFeatureStore]), a full set replaces every
   /// held feature, whatever the versions.
   void notify(
@@ -481,7 +485,11 @@ class ClientFeatureRepository {
           if (features == null) break;
           _raw(FeaturesReceived(List.unmodifiable(features), source));
           final fromSource = source == featureHubEdgeSource;
-          final applied = _onePerKey(features, highestVersion: fromSource);
+          if (fromSource) _sourceSetReceived = true;
+          final current = fromSource || replace
+              ? features
+              : _notOutdated(features);
+          final applied = _onePerKey(current, highestVersion: fromSource);
           if (!_stoppedForGood) _fullSetsReceived++;
           if (_contextChanging) {
             // the new context's first features, from the source or a store:
@@ -493,7 +501,11 @@ class ClientFeatureRepository {
           }
           if (_hasReceivedInitialState && _catchActive) {
             _catchUpdatedFeatures(applied, fromSource: fromSource);
-            _caughtFullSetKeys = {for (final f in features) f.key};
+            _caughtFullSetKeys = {
+              for (final f in current) f.key,
+              // (a newer update held back may have renamed one)
+              for (final f in current) ?_catchReleaseStates[f.id]?.key,
+            };
             // the features are held back, but they have arrived, so the
             // repository is ready (unless the source has stopped for good)
             final before = _readynessState;
@@ -501,19 +513,13 @@ class ClientFeatureRepository {
               _fullSetReceived();
             }
           } else {
-            var updated = false;
-            for (var f in applied) {
-              updated =
-                  _featureUpdate(
-                    f,
-                    replaceOther: fromSource,
-                    replace: replace,
-                  ) ||
-                  updated;
-            }
-            // a full set: features missing from it no longer exist
-            updated =
-                _removeMissing({for (final f in features) f.key}) || updated;
+            final updated = _apply(
+              applied,
+              fromSource: (_) => fromSource,
+              replace: replace,
+              // a full set: features missing from it no longer exist
+              fullSetKeys: {for (final f in current) f.key},
+            );
             if (updated) _featuresChanged();
             if (!_hasReceivedInitialState) {
               _checkForInvalidFeatures();
@@ -526,14 +532,17 @@ class ClientFeatureRepository {
           }
           break;
         case SSEResultState.feature:
-          final feature = _featureState(data);
-          if (feature == null) break;
-          _raw(FeatureReceived(feature, source));
+          final received = _featureState(data);
+          if (received == null) break;
+          _raw(FeatureReceived(received, source));
+          final feature = source == featureHubEdgeSource
+              ? received
+              : _notOutdated([received]).single;
           if (_catchActive) {
             _catchUpdatedFeatures([feature]);
             _caughtFullSetKeys?.add(feature.key);
           } else {
-            if (_featureUpdate(feature)) {
+            if (_apply([feature])) {
               _featuresChanged();
               _triggerNewStateAvailable();
             }
@@ -598,6 +607,26 @@ class ClientFeatureRepository {
     return [...byKey.values];
   }
 
+  /// A store's [features], with those whose key or type is out of date as they
+  /// are held (or held back). FeatureHub renames a feature, or changes its
+  /// type, without giving it a new version, so a store may have it as it was:
+  /// once FeatureHub has sent a full set, that must not undo the change.
+  List<FeatureState> _notOutdated(List<FeatureState> features) {
+    if (!_sourceSetReceived) return features;
+    final known = {
+      for (final f in featureStates) f.id: f,
+      ..._catchReleaseStates,
+    };
+    return [
+      for (final f in features)
+        if (known[f.id] case final k?
+            when k.version == f.version && (k.key != f.key || k.type != f.type))
+          k
+        else
+          f,
+    ];
+  }
+
   void _discardCaught() {
     _catchReleaseStates.clear();
     _caughtFullSetKeys = null;
@@ -612,11 +641,15 @@ class ClientFeatureRepository {
   }) {
     var updatedValues = false;
     for (var f in features) {
+      final held = _catchReleaseStates[f.id];
       final other = _catchReleaseStates.values
           .where((held) => held.key == f.key && held.id != f.id)
           .firstOrNull;
-      final held = _catchReleaseStates[f.id] ?? (fromSource ? null : other);
-      if (held != null && !_supersedes(f, held)) continue;
+      final renamed = held != null && held.key != f.key;
+      if (held != null && !(fromSource && renamed) && !_supersedes(f, held)) {
+        continue;
+      }
+      if (other != null && !fromSource && !_supersedes(f, other)) continue;
       // one feature is held back for each key
       if (other != null) {
         _catchReleaseStates.remove(other.id);
@@ -790,18 +823,15 @@ class ClientFeatureRepository {
   Readyness get readyness => _readynessState;
 
   Future<void> release({bool disableCatchAndRelease = false}) async {
-    var updated = false;
     final fullSetKeys = _caughtFullSetKeys;
     final states = <FeatureState>[..._catchReleaseStates.values];
     final fromSource = {..._caughtFromSource};
     _discardCaught();
-    for (var f in states) {
-      updated =
-          _featureUpdate(f, replaceOther: fromSource.contains(f.id)) || updated;
-    }
-    if (fullSetKeys != null) {
-      updated = _removeMissing(fullSetKeys) || updated;
-    }
+    final updated = _apply(
+      states,
+      fromSource: (f) => fromSource.contains(f.id),
+      fullSetKeys: fullSetKeys,
+    );
     if (updated) {
       _featuresChanged();
     }
@@ -815,45 +845,97 @@ class ClientFeatureRepository {
   /// or differs at the same version. A server-evaluated feature can change
   /// value, or matched strategy, without changing version when the context
   /// changes; and a feature from a store (e.g. a local file) may differ from
-  /// FeatureHub's in id or type.
+  /// FeatureHub's in id, type or strategies; and FeatureHub gives a renamed
+  /// feature no new version.
   static bool _supersedes(FeatureState incoming, FeatureState held) =>
       incoming.version > held.version ||
-      (incoming.version == held.version && !_same(incoming, held));
+      (incoming.version == held.version && !sameFeature(incoming, held));
 
-  static bool _same(FeatureState a, FeatureState b) =>
-      a.version == b.version &&
-      a.value == b.value &&
-      a.v == b.v &&
-      a.l == b.l &&
-      a.id == b.id &&
-      a.type == b.type;
-
-  /// Applies [feature], returning true if it was. [replaceOther]: it also
-  /// replaces an older feature that had its key (another id), whatever the
-  /// versions. [replace]: it replaces any that differs.
-  bool _featureUpdate(
-    FeatureState feature, {
-    bool replaceOther = false,
+  /// Applies [features] (at most one for each key), returning true if any
+  /// changed anything. One that is [fromSource]'s full set also replaces an
+  /// older feature that had its key (another id), whatever the versions. With
+  /// [replace] each replaces any that differs. With [fullSetKeys], features
+  /// with other keys are then removed.
+  ///
+  /// A feature whose id is held under another key has been renamed
+  /// (repository.renamed_feature): its new key holds it, and the old one
+  /// nothing, unless another of [features] has that key.
+  bool _apply(
+    List<FeatureState> features, {
+    bool Function(FeatureState feature)? fromSource,
     bool replace = false,
+    Set<String>? fullSetKeys,
   }) {
-    var holder = _features[feature.key];
+    final renamed = _heldUnderAnotherKey(features);
+    // the ids of the renamed features applied, which leave their old keys
+    final moved = <String>{};
 
-    if (holder == null) {
-      holder = _FeatureStateBaseHolder(null, this);
-    } else if (holder._featureState case final held?) {
+    bool applies(FeatureState f) {
+      final source = fromSource?.call(f) ?? false;
+      final before = renamed[f.id];
+      // (a full set from the source has no late update from before a rename)
+      if (before != null && !source && !replace && !_supersedes(f, before)) {
+        return false;
+      }
       // (a holder with no feature, only asked for or removed, is the one the
       // application may hold: it takes the feature as it is)
-      final applies = replace
-          ? !_same(feature, held)
-          : (replaceOther && held.id != feature.id) ||
-                _supersedes(feature, held);
-      if (!applies) return false;
+      final held = _features[f.key]?._featureState;
+      if (held == null || moved.contains(held.id)) return true;
+      if (replace) return !sameFeature(f, held);
+      return (source && held.id != f.id) || _supersedes(f, held);
     }
 
-    holder.featureState = feature;
-    _features[feature.key] = holder;
+    final applied = <FeatureState>[];
+    var rest = features;
+    // again while features move, as each may leave a key for another
+    int before;
+    do {
+      before = moved.length;
+      final rejected = <FeatureState>[];
+      for (final f in rest) {
+        if (!applies(f)) {
+          rejected.add(f);
+          continue;
+        }
+        applied.add(f);
+        if (renamed.containsKey(f.id)) moved.add(f.id);
+      }
+      rest = rejected;
+    } while (moved.length > before && rest.isNotEmpty);
 
-    return true;
+    final left = [for (final id in moved) ?_features[renamed[id]!.key]];
+    for (final f in applied) {
+      final holder = _features.putIfAbsent(
+        f.key,
+        () => _FeatureStateBaseHolder(null, this),
+      );
+      left.remove(holder);
+      holder.featureState = f;
+    }
+    for (final holder in left) {
+      holder._removed();
+    }
+    final missing =
+        fullSetKeys != null &&
+        _removeMissing({
+          ...fullSetKeys,
+          // a rename that was rejected changes nothing
+          for (final f in rest) ?renamed[f.id]?.key,
+        });
+    return applied.isNotEmpty || missing;
+  }
+
+  /// By id, the features held under a key other than the one the feature
+  /// with their id has in [features].
+  Map<String, FeatureState> _heldUnderAnotherKey(List<FeatureState> features) {
+    final keys = {
+      for (final f in features)
+        if (f.id.isNotEmpty) f.id: f.key,
+    };
+    return {
+      for (final held in featureStates)
+        if (keys[held.id] case final key? when key != held.key) held.id: held,
+    };
   }
 
   /// register an interceptor, indicating whether it is allowed to override
@@ -910,12 +992,18 @@ class ClientFeatureRepository {
       : f.id == deleted.id;
 
   void _deleteFeature(({String key, String? id}) feature) {
-    final holder = _features[feature.key];
-    final held = holder?._featureState;
-    if (held != null && _isDeleted(held, feature)) {
-      holder!._removed();
-      _featuresChanged();
+    // (all of them, as it may have been renamed since)
+    final deleted = [
+      for (final holder in _features.values)
+        if (holder._featureState case final held?
+            when _isDeleted(held, feature))
+          holder,
+    ];
+    if (deleted.isEmpty) return;
+    for (final holder in deleted) {
+      holder._removed();
     }
+    _featuresChanged();
   }
 
   /// call this to clear the repository if you are swapping environments.
@@ -930,6 +1018,7 @@ class ClientFeatureRepository {
     // and nothing caught from this one is released into it
     _hasReceivedInitialState = false;
     _initialStateResolved = false;
+    _sourceSetReceived = false;
     _contextChanging = false;
     _discardCaught();
     if (_readynessState == Readyness.Ready) _setReadyness(Readyness.Stale);

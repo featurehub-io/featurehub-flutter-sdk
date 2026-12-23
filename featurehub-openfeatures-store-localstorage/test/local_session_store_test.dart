@@ -129,6 +129,29 @@ void main() {
       expect(stored().keys, ['b']);
     });
 
+    test('a renamed feature is kept once, and deleted by its id', () async {
+      repo.notify(SSEResultState.features, [_feature('a', 1, key: 'fiona')]);
+      repo.notify(
+        SSEResultState.feature,
+        _feature('a', 1, key: 'chago').toJson(),
+      );
+      await _pump();
+      expect(stored()['a']['key'], 'chago');
+      repo.notify(SSEResultState.deleteFeature, {'id': 'a', 'key': 'fiona'});
+      await _pump();
+      expect(stored(), isEmpty);
+    });
+
+    test('a late delete leaves a feature made again with the key', () async {
+      repo.notify(SSEResultState.features, [_feature('b', 1, key: 'tofu')]);
+      repo.notify(SSEResultState.deleteFeature, {'id': 'a', 'key': 'tofu'});
+      await _pump();
+      expect(stored().keys, ['b']);
+      repo.notify(SSEResultState.deleteFeature, {'key': 'tofu'});
+      await _pump();
+      expect(stored(), isEmpty);
+    });
+
     test('its own updates are ignored', () async {
       repo.notify(SSEResultState.features, [
         _feature('a', 1),
