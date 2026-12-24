@@ -86,7 +86,7 @@ void main() {
 
   // conformance: client-default-mode
   test('polls passively by default, for any key', () {
-    for (final key in ['lingling/kwong', 'lingling/kwong*orm']) {
+    for (final key in ['lingling/kwong', 'lingling/kwong*chicken']) {
       final p = FeatureHubProvider(host: 'http://x', apiKey: key);
       expect(p.mode, fh.FeatureHubUpdateMode.passivePolling, reason: key);
       expect(p.pollInterval, const Duration(seconds: 30), reason: key);
@@ -146,7 +146,7 @@ void main() {
     );
     final events = <ProviderEvent>[];
     final sub = p.events.listen(events.add);
-    await p.initialize(EvaluationContext(targetingKey: 'kornaphat'));
+    await p.initialize(EvaluationContext(attributes: {'shop': 'kornaphat'}));
     await Future<void>.delayed(Duration.zero);
     expect(events.map((e) => e.type), [ProviderEventType.error]);
     expect(events.single.errorCode, ErrorCode.general);
@@ -158,7 +158,7 @@ void main() {
     'a stale environment is ready, then stale, and keeps resolving',
     () async {
       await api.setEvaluationContextAndWait(
-        EvaluationContext(targetingKey: 'lingling'),
+        EvaluationContext(attributes: {'shop': 'lingling'}),
       );
       final p = FeatureHubProvider(
         transportFactory: (target) => _WhoTransport(target, stale: true),
@@ -178,7 +178,7 @@ void main() {
 
   test('a transport of your own, given the headers and clients', () async {
     await api.setEvaluationContextAndWait(
-      EvaluationContext(targetingKey: 'fred'),
+      EvaluationContext(attributes: {'shop': 'pastry'}),
     );
     final dio = Dio();
     fh.FeatureHubTransportTarget? given;
@@ -197,14 +197,14 @@ void main() {
     expect(given!.sendsContext, true);
 
     final client = api.getClient();
-    expect(client.getStringValue('who', ''), 'fred');
+    expect(client.getStringValue('who', ''), 'pastry');
 
     final events = <ProviderEventType>[];
     final sub = p.events.listen((e) => events.add(e.type));
     await api.setEvaluationContextAndWait(
-      EvaluationContext(targetingKey: 'mary'),
+      EvaluationContext(attributes: {'shop': 'chicken'}),
     );
-    expect(client.getStringValue('who', ''), 'mary');
+    expect(client.getStringValue('who', ''), 'chicken');
     expect(events, [
       ProviderEventType.reconciling,
       ProviderEventType.contextChanged,
@@ -318,7 +318,7 @@ void main() {
       final changes = <ProviderEventType>[];
       final changeSub = p.events.listen((e) => changes.add(e.type));
       await api.setEvaluationContextAndWait(
-        EvaluationContext(targetingKey: 'kornaphat'),
+        EvaluationContext(attributes: {'shop': 'kornaphat'}),
       );
       expect(changes, [ProviderEventType.contextChanged]);
       await sub.cancel();
@@ -336,7 +336,7 @@ void main() {
       final events = <ProviderEvent>[];
       final sub = p.events.listen(events.add);
 
-      await p.initialize(EvaluationContext(targetingKey: 'ling'));
+      await p.initialize(EvaluationContext(attributes: {'shop': 'pastry'}));
       await Future<void>.delayed(Duration.zero);
       expect(identical(transport, first), true, reason: 'nothing started');
       expect(events.map((e) => e.type), [ProviderEventType.error]);
@@ -414,19 +414,19 @@ void main() {
   group('server-evaluated key', () {
     test('fetches the bundle for each new context', () async {
       await api.setEvaluationContextAndWait(
-        EvaluationContext(targetingKey: 'fred'),
+        EvaluationContext(attributes: {'shop': 'pastry'}),
       );
       final p = provider('env/key');
       await api.setProviderAndWait(p);
       final client = api.getClient();
-      expect(client.getStringValue('who', ''), 'fred');
+      expect(client.getStringValue('who', ''), 'pastry');
 
       final events = <ProviderEventType>[];
       final sub = p.events.listen((e) => events.add(e.type));
       await api.setEvaluationContextAndWait(
-        EvaluationContext(targetingKey: 'mary'),
+        EvaluationContext(attributes: {'shop': 'chicken'}),
       );
-      expect(client.getStringValue('who', ''), 'mary');
+      expect(client.getStringValue('who', ''), 'chicken');
 
       // the strategy the server applied is reported as the variant
       final details = client.getStringDetails('who', '');
@@ -436,7 +436,7 @@ void main() {
         ProviderEventType.reconciling,
         ProviderEventType.contextChanged,
       ]);
-      expect(transport!.headers, ['userkey=fred', 'userkey=mary']);
+      expect(transport!.headers, ['shop=pastry', 'shop=chicken']);
       await sub.cancel();
     });
 
@@ -444,7 +444,7 @@ void main() {
       'after a rejection, the last features serve only their own context',
       () async {
         await api.setEvaluationContextAndWait(
-          EvaluationContext(targetingKey: 'ling'),
+          EvaluationContext(attributes: {'shop': 'pastry'}),
         );
         final p = provider('env/key');
         await api.setProviderAndWait(p);
@@ -455,23 +455,23 @@ void main() {
         final sub = p.events.listen((e) => events.add(e.type));
         final watch = Stopwatch()..start();
         await api.setEvaluationContextAndWait(
-          EvaluationContext(targetingKey: 'orm'),
+          EvaluationContext(attributes: {'shop': 'chicken'}),
         );
         expect(watch.elapsed, lessThan(const Duration(seconds: 1)));
         expect(events, [ProviderEventType.contextChanged]);
-        expect(transport!.headers, ['userkey=ling'], reason: 'nothing fetched');
+        expect(transport!.headers, ['shop=pastry'], reason: 'nothing fetched');
 
-        // orm's features cannot be fetched: never ling's in their place
+        // chicken's features cannot be fetched: never pastry's in their place
         final unavailable = api.getClient().getStringDetails('who', 'kwong');
         expect(unavailable.value, 'kwong');
         expect(unavailable.errorCode, ErrorCode.providerNotReady);
 
-        // back to ling, whose features are held
+        // back to pastry, whose features are held
         await api.setEvaluationContextAndWait(
-          EvaluationContext(targetingKey: 'ling'),
+          EvaluationContext(attributes: {'shop': 'pastry'}),
         );
-        expect(api.getClient().getStringValue('who', ''), 'ling');
-        expect(transport!.headers, ['userkey=ling'], reason: 'nothing fetched');
+        expect(api.getClient().getStringValue('who', ''), 'pastry');
+        expect(transport!.headers, ['shop=pastry'], reason: 'nothing fetched');
         await sub.cancel();
       },
     );
@@ -481,7 +481,7 @@ void main() {
       'during a context change, the old values are STALE, then not ready',
       () async {
         await api.setEvaluationContextAndWait(
-          EvaluationContext(targetingKey: 'ling'),
+          EvaluationContext(attributes: {'shop': 'pastry'}),
         );
         final p = provider(
           'env/key',
@@ -493,13 +493,13 @@ void main() {
         final arrived = Completer<void>();
         transport!.hold = arrived.future;
         final changed = api.setEvaluationContextAndWait(
-          EvaluationContext(targetingKey: 'orm'),
+          EvaluationContext(attributes: {'shop': 'chicken'}),
         );
         await Future<void>.delayed(const Duration(milliseconds: 10));
 
         // within waitForReady: the previous context's value, as STALE
         final stale = client.getStringDetails('who', 'kwong');
-        expect(stale.value, 'ling');
+        expect(stale.value, 'pastry');
         expect(stale.reason, 'STALE');
         expect(stale.variant, 'by-user');
         expect(stale.errorCode, isNull);
@@ -515,7 +515,7 @@ void main() {
         arrived.complete();
         await Future<void>.delayed(const Duration(milliseconds: 10));
         final current = client.getStringDetails('who', 'kwong');
-        expect(current.value, 'orm');
+        expect(current.value, 'chicken');
         expect(current.reason, 'TARGETING_MATCH');
       },
     );
@@ -527,7 +527,7 @@ void main() {
 
       setUp(() async {
         await api.setEvaluationContextAndWait(
-          EvaluationContext(targetingKey: 'ling'),
+          EvaluationContext(attributes: {'shop': 'pastry'}),
         );
         p = provider('env/key', waitForReady: const Duration(milliseconds: 50));
         await api.setProviderAndWait(p);
@@ -538,14 +538,14 @@ void main() {
         addTearDown(sub.cancel);
       });
 
-      Future<void> change(String user) => api.setEvaluationContextAndWait(
-        EvaluationContext(targetingKey: user),
+      Future<void> change(String shop) => api.setEvaluationContextAndWait(
+        EvaluationContext(attributes: {'shop': shop}),
       );
 
       test('arriving after the change timed out are announced, once', () async {
         final arrived = Completer<void>();
         transport!.hold = arrived.future;
-        await change('orm');
+        await change('chicken');
         expect(events.map((e) => e.$1), [
           ProviderEventType.reconciling,
           ProviderEventType.contextChanged,
@@ -559,10 +559,10 @@ void main() {
           events.single.$2,
           unorderedEquals([for (final f in bundle()) f.key]),
         );
-        expect(api.getClient().getStringValue('who', ''), 'orm');
+        expect(api.getClient().getStringValue('who', ''), 'chicken');
 
         // told once: the same features again are no change
-        p.repository!.notify(SSEResultState.features, bundle('userkey=orm'));
+        p.repository!.notify(SSEResultState.features, bundle('shop=chicken'));
         await pumpEventQueue();
         expect(events, hasLength(1));
       });
@@ -570,10 +570,10 @@ void main() {
       test('also when a version has changed too', () async {
         final arrived = Completer<void>();
         transport!.hold = arrived.future;
-        await change('orm');
+        await change('chicken');
         events.clear();
         p.repository!.contextChanging();
-        final features = bundle('userkey=orm')
+        final features = bundle('shop=chicken')
           ..removeWhere((f) => f.key == 'empty')
           ..firstWhere((f) => f.key == 'limit').version = 2;
         p.repository!.notify(SSEResultState.features, features);
@@ -588,7 +588,7 @@ void main() {
       });
 
       test('arriving in time are not', () async {
-        await change('orm');
+        await change('chicken');
         await pumpEventQueue();
         expect(events.map((e) => e.$1), [
           ProviderEventType.reconciling,
@@ -599,7 +599,7 @@ void main() {
       test('nor when a later change has its features in time', () async {
         final arrived = Completer<void>();
         transport!.hold = arrived.future;
-        await change('orm');
+        await change('chicken');
         transport!.hold = null;
         await change('fiona');
         await pumpEventQueue();
@@ -665,7 +665,7 @@ void main() {
     );
     final all = Future.wait([
       for (var i = 0; i < 20; i++)
-        p.initialize(EvaluationContext(targetingKey: 'orm')),
+        p.initialize(EvaluationContext(attributes: {'shop': 'chicken'})),
     ]);
     await pumpEventQueue();
     arrived.complete();
@@ -697,34 +697,34 @@ void main() {
     });
     tearDown(() => p.shutdown());
 
-    final ling = EvaluationContext(targetingKey: 'ling');
-    final orm = EvaluationContext(targetingKey: 'orm');
-    String who() => p.resolveStringValue('who', 'nobody', orm).value;
+    final pastry = EvaluationContext(attributes: {'shop': 'pastry'});
+    final chicken = EvaluationContext(attributes: {'shop': 'chicken'});
+    String who() => p.resolveStringValue('who', 'nobody', chicken).value;
 
     for (final (name, change) in [
-      ('changed', () => p.onContextChanged(ling, orm)),
-      ('initialized again', () => p.initialize(orm)),
+      ('changed', () => p.onContextChanged(pastry, chicken)),
+      ('initialized again', () => p.initialize(chicken)),
     ]) {
       test('$name while its stores attach', () async {
-        final first = p.initialize(ling);
+        final first = p.initialize(pastry);
         await pumpEventQueue();
         final second = change();
         attached.complete();
         arrived.complete();
         await Future.wait([first, second]);
-        expect(asked, ['userkey=orm']);
-        expect(who(), 'userkey=orm');
+        expect(asked, ['shop=chicken']);
+        expect(who(), 'shop=chicken');
       });
 
       test('$name while it starts', () async {
         attached.complete();
-        final first = p.initialize(ling);
+        final first = p.initialize(pastry);
         await pumpEventQueue();
         final second = change();
         arrived.complete();
         await Future.wait([first, second]);
-        expect(asked, ['userkey=ling', 'userkey=orm']);
-        expect(who(), 'userkey=orm');
+        expect(asked, ['shop=pastry', 'shop=chicken']);
+        expect(who(), 'shop=chicken');
       });
     }
   });
@@ -745,7 +745,7 @@ void main() {
       final events = <ProviderEvent>[];
       p.events.listen(events.add);
       await p
-          .initialize(EvaluationContext(targetingKey: 'orm'))
+          .initialize(EvaluationContext(attributes: {'shop': 'chicken'}))
           .timeout(const Duration(seconds: 2));
       expect(events.single.type, ProviderEventType.error);
       expect(events.single.errorCode, ErrorCode.general);
@@ -808,7 +808,9 @@ void main() {
         stores: [_RecordingStore([], attaching.future)],
         transportFactory: (target) => passive = _OnRefresh(target.repository),
       );
-      final starting = p.initialize(EvaluationContext(targetingKey: 'orm'));
+      final starting = p.initialize(
+        EvaluationContext(attributes: {'shop': 'chicken'}),
+      );
       p.resolveBooleanValue('flag', false, EvaluationContext());
       expect(passive.refreshes, 0);
       attaching.complete();
@@ -821,7 +823,7 @@ void main() {
       final p = starting(Completer<void>().future, store);
       final events = <ProviderEvent>[];
       p.events.listen(events.add);
-      await p.initialize(EvaluationContext(targetingKey: 'orm'));
+      await p.initialize(EvaluationContext(attributes: {'shop': 'chicken'}));
       own.repository.notify(SSEResultState.failure, null);
       await pumpEventQueue();
       expect(events.map((e) => e.errorCode), [
@@ -836,9 +838,9 @@ void main() {
     test('initialized again after the timeout, only the new one is '
         'used', () async {
       final p = starting(Completer<void>().future, _RecordingStore([]));
-      await p.initialize(EvaluationContext(targetingKey: 'orm'));
+      await p.initialize(EvaluationContext(attributes: {'shop': 'chicken'}));
       final first = own;
-      await p.initialize(EvaluationContext(targetingKey: 'orm'));
+      await p.initialize(EvaluationContext(attributes: {'shop': 'chicken'}));
       expect(own, isNot(same(first)));
       expect(first.calls, ['start', 'close']);
       expect(own.calls, ['start']);
@@ -872,7 +874,7 @@ void main() {
       final events = <ProviderEvent>[];
       p.events.listen(events.add);
 
-      await p.initialize(EvaluationContext(targetingKey: 'orm'));
+      await p.initialize(EvaluationContext(attributes: {'shop': 'chicken'}));
       expect(events.single.type, ProviderEventType.error);
       expect(events.single.errorCode, ErrorCode.general);
       expect(events.single.message, contains('no route to kwong'));
@@ -881,7 +883,7 @@ void main() {
       expect(p.repository, isNull);
 
       error = null;
-      await p.initialize(EvaluationContext(targetingKey: 'orm'));
+      await p.initialize(EvaluationContext(attributes: {'shop': 'chicken'}));
       expect(events.last.type, ProviderEventType.ready);
       expect(own.calls, ['start']);
       await p.shutdown();
@@ -906,7 +908,7 @@ void main() {
         p.events.listen((e) => events.add(e.type));
 
         final initialized = p.initialize(
-          EvaluationContext(targetingKey: 'orm'),
+          EvaluationContext(attributes: {'shop': 'chicken'}),
         );
         await pumpEventQueue();
         await p.shutdown();
@@ -931,7 +933,7 @@ void main() {
         p.events.listen((e) => events.add(e.type));
 
         final initialized = p.initialize(
-          EvaluationContext(targetingKey: 'orm'),
+          EvaluationContext(attributes: {'shop': 'chicken'}),
         );
         await pumpEventQueue();
         await p.shutdown();
@@ -1083,7 +1085,7 @@ class _FlagOff extends fh.ValueInterceptor {
 }
 
 /// A transport of your own: gives a `who` feature whose value is the
-/// context's user key, again whenever the context changes.
+/// context's shop, again whenever the context changes.
 class _WhoTransport implements fh.FeatureHubTransport {
   final fh.FeatureHubTransportTarget target;
 
@@ -1104,7 +1106,7 @@ class _WhoTransport implements fh.FeatureHubTransport {
         key: 'who',
         version: 1,
         type: FeatureValueType.STRING,
-        value: target.contextAttributes['userkey']?.single,
+        value: target.contextAttributes['shop']?.single,
       ),
     ]);
     if (stale) target.repository.markEnvironmentStale();

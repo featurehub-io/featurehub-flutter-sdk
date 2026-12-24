@@ -265,19 +265,21 @@ void main() {
     },
   );
 
+  // (a change of context is one user's own attributes changing, here their
+  // plan: another user always has a provider of their own)
   test('after a change of context, a store\'s features for the new one are not '
       'replaced by those held for the last', () {
-    hold([feature('1', 'chago', value: 'ling\'s')]);
+    hold([feature('1', 'chago', value: 'on the basic plan')]);
     repo.contextChanging();
     repo.notify(SSEResultState.features, [
-      feature('1', 'fiona', value: 'orm\'s'),
+      feature('1', 'fiona', value: 'on the premium plan'),
     ], source: 'a-store');
-    expect([value('fiona'), value('chago')], ['orm\'s', null]);
+    expect([value('fiona'), value('chago')], ['on the premium plan', null]);
     // nor, until FeatureHub has sent the new context's, by the store's own
     repo.notify(SSEResultState.features, [
-      feature('1', 'chago', value: 'orm\'s'),
+      feature('1', 'chago', value: 'on the premium plan'),
     ], source: 'a-store');
-    expect([value('fiona'), value('chago')], [null, 'orm\'s']);
+    expect([value('fiona'), value('chago')], [null, 'on the premium plan']);
   });
 
   for (final reversed in [false, true]) {
@@ -310,23 +312,26 @@ void main() {
           'held, whatever the versions, from $source'
           '${caught ? ', with catch and release' : ''}', () async {
         hold([
-          feature('1', 'chago', version: 5, value: 'ling\'s'),
-          feature('2', 'tofu', version: 5, value: 'ling\'s'),
+          feature('1', 'chago', version: 5, value: 'on the basic plan'),
+          feature('2', 'tofu', version: 5, value: 'on the basic plan'),
         ]);
         repo.catchAndReleaseMode = caught;
         repo.contextChanging();
         repo.notify(SSEResultState.features, [
-          feature('1', 'chago', version: 4, value: 'orm\'s'),
-          feature('3', 'tofu', value: 'orm\'s'),
+          feature('1', 'chago', version: 4, value: 'on the premium plan'),
+          feature('3', 'tofu', value: 'on the premium plan'),
         ], source: source);
-        expect([value('chago'), value('tofu')], ['orm\'s', 'orm\'s']);
+        expect(
+          [value('chago'), value('tofu')],
+          ['on the premium plan', 'on the premium plan'],
+        );
         // only the first: an older version in the next is out of date
         repo.notify(SSEResultState.features, [
           feature('1', 'chago', version: 3, value: 'old'),
-          feature('3', 'tofu', value: 'orm\'s'),
+          feature('3', 'tofu', value: 'on the premium plan'),
         ], source: source);
         await repo.release();
-        expect(value('chago'), 'orm\'s');
+        expect(value('chago'), 'on the premium plan');
       });
     }
   }

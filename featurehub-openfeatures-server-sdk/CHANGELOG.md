@@ -5,6 +5,9 @@
 - First release: the FeatureHub provider for the OpenFeature Dart server SDK,
   supporting client- and server-evaluated API keys, streaming, polling and
   passive refresh, with optional HTTP connect and request timeouts.
+- With a server-evaluated key a provider is for one user, and this is
+  enforced: a resolution for another user returns its default value with
+  `INVALID_CONTEXT`. Use a client-evaluated key for many users.
 - The host, API key, mode and poll interval can come from
   `FEATUREHUB_EDGE_URL`, `FEATUREHUB_CLIENT_API_KEY` (preferred) or
   `FEATUREHUB_SERVER_API_KEY`, `FEATUREHUB_CONNECT_TYPE` (`active`, `passive`

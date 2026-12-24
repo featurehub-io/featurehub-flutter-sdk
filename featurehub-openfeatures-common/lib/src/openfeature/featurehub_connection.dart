@@ -169,6 +169,7 @@ class FeatureHubConnection {
       validatePollInterval(pollInterval);
     }
 
+    if (!clientEvaluated) this.repository.clientContext.restrictToOneUser();
     final target = FeatureHubTransportTarget(
       repository: this.repository,
       host: host,
@@ -223,8 +224,16 @@ class FeatureHubConnection {
   /// Starts fetching features. With a server-evaluated key, [context] is the
   /// context to fetch them for. If [setContext] was called before this for
   /// another context, this changes the context, as [setContext] does.
-  Future<void> start({MappedContext? context}) async {
+  ///
+  /// The [context] says which user this connection is for, and no other is
+  /// accepted after it ([AnotherUserException]): one with no user key is an
+  /// anonymous user's. If [userKnown] is false, one with no user key is not
+  /// anyone's yet, and the next context says who the user is.
+  Future<void> start({MappedContext? context, bool userKnown = true}) async {
     if (_started) return;
+    if (context != null && (userKnown || context.userkey != null)) {
+      repository.clientContext.checkUser(context.userkey);
+    }
     _started = true;
     // features fetched before this are those of setContext's context
     final changed =
@@ -241,7 +250,7 @@ class FeatureHubConnection {
     if (!clientEvaluated && context != null) {
       context.applyTo(repository.clientContext);
       _contextHeader = context.header;
-      repository.clientContext.build();
+      repository.clientContext.build(userKnown: userKnown);
     }
     final started = _transport.start();
     // a transport whose features are still fresh would not ask for these
@@ -265,9 +274,10 @@ class FeatureHubConnection {
   Future<Readyness> startAndWait(
     Duration timeout, {
     MappedContext? context,
+    bool userKnown = true,
   }) async {
     final watch = Stopwatch()..start();
-    final started = start(context: context);
+    final started = start(context: context, userKnown: userKnown);
     var timedOut = false;
     await started.timeout(timeout, onTimeout: () => timedOut = true);
     if (timedOut) {
@@ -347,7 +357,9 @@ class FeatureHubConnection {
   ///
   /// A server-evaluated key means one user, one connection and one context:
   /// this is for a change to that user's own attributes, never for another
-  /// user (create a new connection for one).
+  /// user. A context with another user key, or without the user's, throws an
+  /// [AnotherUserException] and changes nothing: close this and create a new
+  /// connection for another user.
   ///
   /// The connection holds features for one context at a time. While a
   /// context change is in progress ([contextChangePending]) readiness is
@@ -370,6 +382,7 @@ class FeatureHubConnection {
     bool askAgain = true,
   }) async {
     if (clientEvaluated) return repository.readyness;
+    repository.clientContext.checkUser(context.userkey);
     final header = context.header;
     _noteHeld();
     final given = _started || _contextSet;

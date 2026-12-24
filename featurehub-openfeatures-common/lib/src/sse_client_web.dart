@@ -108,6 +108,7 @@ class EventSourceRepositoryListener {
        _clientEvaluated = isClientEvaluatedKeys([apiKey]),
        _host = EdgeHost(url),
        _apiKey = apiKey {
+    if (!_clientEvaluated) repository.clientContext.restrictToOneUser();
     if (headers.isNotEmpty) {
       _log.warning(
         'Browsers cannot send headers with an EventSource: they are not sent '
@@ -144,7 +145,7 @@ class EventSourceRepositoryListener {
         _connect();
       });
     } else if (!_closed) {
-      _repository.clientContext.build();
+      _repository.clientContext.build(userKnown: false);
     }
   }
 

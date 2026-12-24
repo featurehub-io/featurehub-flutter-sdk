@@ -83,6 +83,7 @@ class EventSourceRepositoryListener {
        _clientEvaluated = isClientEvaluatedKeys([apiKey]),
        _host = EdgeHost(url),
        _apiKey = apiKey {
+    if (!_clientEvaluated) repository.clientContext.restrictToOneUser();
     final readTimeout = _readTimeout;
     if (readTimeout != null && readTimeout <= quietConnectionLimit) {
       _log.warning(
@@ -128,8 +129,9 @@ class EventSourceRepositoryListener {
         _reconnect();
       });
     } else if (!_closed) {
-      _repository.clientContext
-          .build(); // trigger shut and restart via the handler above
+      _repository.clientContext.build(
+        userKnown: false,
+      ); // trigger shut and restart via the handler above
     }
   }
 

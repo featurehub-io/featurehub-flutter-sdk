@@ -21,6 +21,25 @@ class InvalidContextException implements Exception {
   String toString() => 'InvalidContextException: $message';
 }
 
+/// Raised for a context of another user, when FeatureHub evaluates the features
+/// for the context it is sent (a server-evaluated key).
+///
+/// A connection or provider is then for one user, and must never be used for
+/// more: close it, and create a new one for the other user. Going from no
+/// user key to one, or back, is another user too.
+class AnotherUserException extends InvalidContextException {
+  AnotherUserException() : super('targetingKey');
+
+  @override
+  String get message =>
+      'The targetingKey (userkey) has changed. With a server-evaluated API '
+      'key, a provider or connection is for one user only: close this one and '
+      'create a new one for another user.';
+
+  @override
+  String toString() => 'AnotherUserException: $message';
+}
+
 /// A name the Edge API definition's `StrategyAttributeWellKnownNames` lists
 /// that has no special meaning: a context key of that name is an ordinary
 /// one, passed through with its case.

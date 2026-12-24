@@ -130,6 +130,12 @@ close it and create a new one, with a new repository. Server-evaluated keys
 are intended for apps, browsers and batch processes. A server handling many
 users needs a client-evaluated key.
 
+This is enforced. The first context says who the user is, and `setContext`
+(or `repository.clientContext.build()`) with another user key then throws an
+`AnotherUserException`: nothing is requested, and the context stays as it
+was. A context with no user key is an anonymous user's, so someone who signs
+in or out needs a new connection too.
+
 The context may change when that one user's own attributes do. Change it
 with the connection's `setContext`, and await that before reading features:
 
@@ -147,8 +153,7 @@ features that arrive after the time limit are still used. If you change the
 context again before then, both calls wait for the newest context's features,
 each up to its own limit. Until they arrive,
 or if the request fails, reading the repository gives the values from before
-the change (`contextChangePending` is true). Those are another user's values
-only if you break the rule above.
+the change (`contextChangePending` is true): that same user's own.
 
 `repository.clientContext.build()` on its own can't be awaited, and doesn't
 make readiness `Stale`, so don't use it to change a connection's context.

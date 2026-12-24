@@ -50,12 +50,19 @@ final enabled = api.getClient().getBooleanValue('new-checkout', false);
   signs in, shut the provider down and create a new one for them. A server
   handling many users needs a client-evaluated key.
 
+  This is enforced. The context the provider is initialized with says who the
+  user is. For a context with another `targetingKey`, nothing is requested:
+  the provider reports an error with `invalidContext`, and every flag returns
+  its default value with that error until the context is the first user's
+  again. A context with no `targetingKey` is an anonymous user's, so someone
+  who signs in or out needs a new provider too. Set the context before the
+  provider, or its user is anonymous.
+
   The context may change when that one user's own attributes do, such as
   their plan or country. Await the change (`setEvaluationContextAndWait`)
   before reading flags for the new context. Flags read while it is in
   progress return the previous context's values with the reason `STALE`:
-  that user's own, from before the change (they are only ever another
-  user's if you break the rule above). Once `waitForReady` has passed without
+  that user's own, from before the change. Once `waitForReady` has passed without
   the new context's features, they return the default value with
   `providerNotReady` until the features arrive, which is reported as
   `configurationChanged` for every flag. Setting the same context again after

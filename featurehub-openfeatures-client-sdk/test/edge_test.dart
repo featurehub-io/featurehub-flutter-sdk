@@ -68,18 +68,18 @@ void main() {
 
     test('server-evaluated key (${mode.name})', () async {
       await api.setEvaluationContextAndWait(
-        EvaluationContext(targetingKey: 'fred'),
+        EvaluationContext(attributes: {'shop': 'pastry'}),
       );
       await api.setProviderAndWait(
         FeatureHubProvider(host: host, apiKey: 'env/key', mode: mode),
       );
       final client = api.getClient();
-      expect(client.getStringValue('who', ''), 'fred');
+      expect(client.getStringValue('who', ''), 'pastry');
 
       await api.setEvaluationContextAndWait(
-        EvaluationContext(targetingKey: 'mary'),
+        EvaluationContext(attributes: {'shop': 'chicken'}),
       );
-      expect(client.getStringValue('who', ''), 'mary');
+      expect(client.getStringValue('who', ''), 'chicken');
     });
   }
 
@@ -99,8 +99,7 @@ void main() {
       test('gets the features for each context (${mode.name})', () async {
         await api.setEvaluationContextAndWait(
           EvaluationContext(
-            targetingKey: 'fred',
-            attributes: {'country': 'new_zealand'},
+            attributes: {'country': 'new_zealand', 'shop': 'pastry'},
           ),
         );
         final p = FeatureHubProvider(
@@ -110,7 +109,7 @@ void main() {
         );
         await api.setProviderAndWait(p);
         final client = api.getClient();
-        expect(client.getStringValue('who', ''), 'fred');
+        expect(client.getStringValue('who', ''), 'pastry');
         final colour = client.getStringDetails('colour', '');
         expect(colour.value, 'green');
         expect(colour.variant, 'nz-users');
@@ -123,9 +122,9 @@ void main() {
         final events = <ProviderEventType>[];
         final sub = p.events.listen((e) => events.add(e.type));
         await api.setEvaluationContextAndWait(
-          EvaluationContext(targetingKey: 'mary'),
+          EvaluationContext(attributes: {'shop': 'chicken'}),
         );
-        expect(client.getStringValue('who', ''), 'mary');
+        expect(client.getStringValue('who', ''), 'chicken');
         expect(client.getStringValue('colour', ''), 'blue');
         expect(events, [
           ProviderEventType.reconciling,
@@ -134,12 +133,12 @@ void main() {
         await sub.cancel();
 
         final log = await requestLog();
-        expect(log.first['query'], 'country=new_zealand&userkey=fred');
+        expect(log.first['query'], 'country=new_zealand&shop=pastry');
         expect(log.first['ifNoneMatch'], isNull);
         final revalidated = log.where((r) => r['status'] == 304);
         expect(revalidated, isNotEmpty);
-        expect(revalidated.first['query'], 'country=new_zealand&userkey=fred');
-        expect(log.last['query'], 'userkey=mary');
+        expect(revalidated.first['query'], 'country=new_zealand&shop=pastry');
+        expect(log.last['query'], 'shop=chicken');
         expect(log.last['status'], 200);
       });
     }

@@ -115,13 +115,13 @@ List<FeatureState> _bundle([String? header]) => [
     version: 1,
     type: FeatureValueType.STRING,
   ),
-  // server-evaluated: the value is the userkey from the context header
+  // server-evaluated: the value is the shop from the context header
   FeatureState(
     id: 'f-who',
     key: 'who',
     version: 1,
     type: FeatureValueType.STRING,
-    value: RegExp(r'userkey=([^,]*)').firstMatch(header ?? '')?[1] ?? 'nobody',
+    value: RegExp(r'shop=([^,]*)').firstMatch(header ?? '')?[1] ?? 'nobody',
     // the strategy the server applied, if any
     v: header == null ? null : 'by-user',
   ),
@@ -1080,31 +1080,120 @@ void main() {
     expect(interceptor.closed, true);
   });
 
+  // conformance: one-user
+  group('a server-evaluated key is for one user:', () {
+    late FeatureClient client;
+
+    Future<FlagEvaluationDetails<String>> who(String? user, String shop) =>
+        client.getStringEvaluationDetails(
+          'who',
+          defaultValue: 'tofu',
+          context: EvaluationContext(
+            targetingKey: user,
+            attributes: {'shop': shop},
+          ),
+        );
+
+    for (final (name, first, other) in [
+      ('another user', 'ling', 'orm'),
+      ('a sign-in', null, 'ling'),
+      ('a sign-out', 'ling', null),
+    ]) {
+      test('$name is refused, and the first is still served', () async {
+        await api.setProviderAndWait(provider('env/key'));
+        client = api.getClient('test');
+        expect((await who(first, 'pastry')).value, 'pastry');
+        final sent = transport!.headers.length;
+
+        // at once: the refused one holds up or changes nothing
+        final [refused, served] = await Future.wait([
+          who(other, 'chicken'),
+          who(first, 'pastry'),
+        ]);
+        expect(refused.value, 'tofu');
+        expect(refused.errorCode, ErrorCode.INVALID_CONTEXT);
+        expect(refused.errorMessage, contains('create a new one'));
+        expect(served.value, 'pastry');
+        expect(transport!.headers, hasLength(sent), reason: 'none sent');
+
+        // their own attributes may change
+        expect((await who(first, 'chicken')).value, 'chicken');
+      });
+    }
+
+    test('the user it was initialized with is the only one', () async {
+      final p = provider('env/key');
+      await p.initializeProvider(
+        const EvaluationContext(attributes: {'targetingKey': 'ling'}),
+      );
+      final refused = await p.getStringFlag(
+        'who',
+        'tofu',
+        context: {'targetingKey': 'orm'},
+      );
+      expect(refused.errorCode, ErrorCode.INVALID_CONTEXT);
+      await p.shutdownProvider();
+    });
+
+    test('a resolution before the features arrive says who the user '
+        'is', () async {
+      final p = provider(
+        'env/key',
+        delay: const Duration(milliseconds: 100),
+        waitForReady: const Duration(milliseconds: 20),
+      );
+      Future<ErrorCode?> error(String user) async => (await p.getStringFlag(
+        'who',
+        'tofu',
+        context: {'targetingKey': user},
+      )).errorCode;
+
+      await expectLater(
+        p.initializeProvider(const EvaluationContext(attributes: {})),
+        throwsA(isA<ProviderException>()),
+        reason: 'out of time',
+      );
+      expect(await error('ling'), ErrorCode.PROVIDER_NOT_READY);
+      expect(await error('orm'), ErrorCode.INVALID_CONTEXT);
+      await Future<void>.delayed(const Duration(milliseconds: 150));
+      expect(await error('orm'), ErrorCode.INVALID_CONTEXT);
+      await p.shutdownProvider();
+    });
+
+    test('a client-evaluated key is for any number', () async {
+      await api.setProviderAndWait(provider('env/key*secret'));
+      client = api.getClient('test');
+      for (final user in ['ling', 'orm', null]) {
+        expect((await who(user, 'pastry')).errorCode, isNull, reason: user);
+      }
+    });
+  });
+
   group('server-evaluated key', () {
     test('refetches only when the context changes', () async {
       await api.setProviderAndWait(provider('env/key'));
       final client = api.getClient('test');
 
-      Future<String> who(String user) => client.getStringFlag(
+      Future<String> who(String shop) => client.getStringFlag(
         'who',
         defaultValue: '',
-        context: EvaluationContext(targetingKey: user, attributes: const {}),
+        context: EvaluationContext(attributes: {'shop': shop}),
       );
 
-      expect(await who('fred'), 'fred');
-      expect(await who('fred'), 'fred');
-      expect(await who('mary'), 'mary');
+      expect(await who('pastry'), 'pastry');
+      expect(await who('pastry'), 'pastry');
+      expect(await who('chicken'), 'chicken');
 
       // the strategy the server applied is reported as the variant
       final details = await client.getStringEvaluationDetails(
         'who',
         defaultValue: '',
-        context: EvaluationContext(targetingKey: 'mary', attributes: const {}),
+        context: EvaluationContext(attributes: {'shop': 'chicken'}),
       );
       expect(details.reason, 'TARGETING_MATCH');
       expect(details.variant, 'by-user');
-      // the initial (empty) context, fred, then mary
-      expect(transport!.headers, [null, 'userkey=fred', 'userkey=mary']);
+      // the initial (empty) context, pastry, then chicken
+      expect(transport!.headers, [null, 'shop=pastry', 'shop=chicken']);
     });
 
     test('concurrent resolutions never see another context', () async {
@@ -1113,42 +1202,42 @@ void main() {
       );
       final client = api.getClient('test');
 
-      final users = List.generate(10, (i) => 'user$i');
+      final shops = List.generate(10, (i) => 'shop$i');
       final results = await Future.wait([
-        for (final u in [...users, ...users.reversed])
+        for (final shop in [...shops, ...shops.reversed])
           client.getStringFlag(
             'who',
             defaultValue: '',
-            context: EvaluationContext(targetingKey: u, attributes: const {}),
+            context: EvaluationContext(attributes: {'shop': shop}),
           ),
       ]);
-      expect(results, [...users, ...users.reversed]);
+      expect(results, [...shops, ...shops.reversed]);
     });
 
     // conformance: single-context
     test('a context change blocks every resolution until it arrives', () async {
       await api.setProviderAndWait(provider('env/key'));
       final client = api.getClient('test');
-      EvaluationContext ctx(String user) =>
-          EvaluationContext(targetingKey: user, attributes: const {});
+      EvaluationContext ctx(String shop) =>
+          EvaluationContext(attributes: {'shop': shop});
 
       expect(
         await client.getStringFlag(
           'who',
           defaultValue: '',
-          context: ctx('ling'),
+          context: ctx('pastry'),
         ),
-        'ling',
+        'pastry',
       );
       transport!.delay = const Duration(milliseconds: 50);
 
-      // orm's resolution starts the change; ling's, made meanwhile, waits for
+      // chicken's resolution starts the change; pastry's, made meanwhile, waits for
       // it and then changes back: neither sees the other's features
       final results = await Future.wait([
-        client.getStringFlag('who', defaultValue: '', context: ctx('orm')),
-        client.getStringFlag('who', defaultValue: '', context: ctx('ling')),
+        client.getStringFlag('who', defaultValue: '', context: ctx('chicken')),
+        client.getStringFlag('who', defaultValue: '', context: ctx('pastry')),
       ]);
-      expect(results, ['orm', 'ling']);
+      expect(results, ['chicken', 'pastry']);
     });
 
     test(
@@ -1157,16 +1246,16 @@ void main() {
         final p = provider('env/key');
         await api.setProviderAndWait(p);
         final client = api.getClient('test');
-        EvaluationContext ctx(String user) =>
-            EvaluationContext(targetingKey: user, attributes: const {});
+        EvaluationContext ctx(String shop) =>
+            EvaluationContext(attributes: {'shop': shop});
 
         expect(
           await client.getStringFlag(
             'who',
             defaultValue: '',
-            context: ctx('ling'),
+            context: ctx('pastry'),
           ),
-          'ling',
+          'pastry',
         );
         p.repository!.notify(SSEResultState.failure, null);
         await Future<void>.delayed(Duration.zero);
@@ -1174,22 +1263,22 @@ void main() {
         final unavailable = await client.getStringEvaluationDetails(
           'who',
           defaultValue: 'kwong',
-          context: ctx('orm'),
+          context: ctx('chicken'),
         );
         expect(unavailable.value, 'kwong');
         expect(unavailable.errorCode, ErrorCode.PROVIDER_NOT_READY);
-        // ling's features are still held, and serve ling
+        // pastry's features are still held, and serve pastry
         expect(
           await client.getStringFlag(
             'who',
             defaultValue: '',
-            context: ctx('ling'),
+            context: ctx('pastry'),
           ),
-          'ling',
+          'pastry',
         );
         expect(transport!.headers, [
           null,
-          'userkey=ling',
+          'shop=pastry',
         ], reason: 'nothing more fetched');
       },
     );
@@ -1201,16 +1290,16 @@ void main() {
           provider('env/key', waitForReady: const Duration(milliseconds: 100)),
         );
         final client = api.getClient('test');
-        EvaluationContext ctx(String user) =>
-            EvaluationContext(targetingKey: user, attributes: const {});
+        EvaluationContext ctx(String shop) =>
+            EvaluationContext(attributes: {'shop': shop});
 
         expect(
           await client.getStringFlag(
             'who',
             defaultValue: '',
-            context: ctx('ling'),
+            context: ctx('pastry'),
           ),
-          'ling',
+          'pastry',
         );
         transport!.delay = const Duration(milliseconds: 150);
 
@@ -1218,21 +1307,21 @@ void main() {
         final late = await client.getStringEvaluationDetails(
           'who',
           defaultValue: 'kwong',
-          context: ctx('orm'),
+          context: ctx('chicken'),
         );
         expect(late.value, 'kwong');
         expect(late.errorCode, ErrorCode.PROVIDER_NOT_READY);
 
-        // the next resolution for orm waits again, and the features arrive
+        // the next resolution for chicken waits again, and the features arrive
         final again = await client.getStringEvaluationDetails(
           'who',
           defaultValue: 'kwong',
-          context: ctx('orm'),
+          context: ctx('chicken'),
         );
-        expect(again.value, 'orm');
+        expect(again.value, 'chicken');
         expect(again.errorCode, isNull);
         // the change was asked for once
-        expect(transport!.headers, [null, 'userkey=ling', 'userkey=orm']);
+        expect(transport!.headers, [null, 'shop=pastry', 'shop=chicken']);
       },
     );
   });

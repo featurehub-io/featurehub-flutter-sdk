@@ -11,8 +11,7 @@ import 'package:featurehub_sse_client/featurehub_sse_client.dart'
     show ReconnectPolicy;
 import 'package:test/test.dart';
 
-MappedContext _context(String user) =>
-    mapEvaluationContext({'targetingKey': user});
+MappedContext _context(String shop) => mapEvaluationContext({'shop': shop});
 
 void main() {
   late ServerSocket server;
@@ -70,7 +69,7 @@ void main() {
           'HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\n\r\n'
           'event: ack\ndata: {}\n\n';
       final connection = connect(FeatureHubUpdateMode.streaming, Duration.zero);
-      await connection.start(context: _context('ling'));
+      await connection.start(context: _context('pastry'));
       await Future<void>.delayed(const Duration(milliseconds: 100));
       expect(requests, hasLength(1));
       await connection.close();
@@ -91,7 +90,7 @@ void main() {
       reconnectPolicy: const ReconnectPolicy(delay: Duration(seconds: 30)),
     );
     addTearDown(connection.close);
-    await connection.start(context: _context('ling'));
+    await connection.start(context: _context('pastry'));
     await Future<void>.delayed(const Duration(milliseconds: 400));
     expect(requests, hasLength(1));
     expect(open, isEmpty);
@@ -104,7 +103,7 @@ void main() {
     group(mode.name, () {
       const body =
           '[{"id":"env","features":[{"id":"w","key":"who","version":1,'
-          '"type":"STRING","value":"orm"}]}]';
+          '"type":"STRING","value":"chicken"}]}]';
       setUp(() {
         minPollingInterval = const Duration(milliseconds: 1);
         addTearDown(() => minPollingInterval = defaultMinPollingInterval);
@@ -119,13 +118,13 @@ void main() {
             'other request ($interval)', () async {
           final connection = connect(mode, interval);
           await connection.setContext(
-            _context('orm'),
+            _context('chicken'),
             const Duration(seconds: 2),
           );
-          await connection.start(context: _context('orm'));
+          await connection.start(context: _context('chicken'));
           await Future<void>.delayed(const Duration(milliseconds: 50));
           expect(requests, hasLength(1));
-          expect(connection.repository.getString('who'), 'orm');
+          expect(connection.repository.getString('who'), 'chicken');
         });
 
         for (final startFirst in [true, false]) {
@@ -139,7 +138,7 @@ void main() {
               }
               final connection = connect(mode, interval);
               Future<void> change() => connection.setContext(
-                _context('orm'),
+                _context('chicken'),
                 const Duration(milliseconds: 200),
               );
               await Future.wait([
@@ -148,9 +147,12 @@ void main() {
                 if (!startFirst) connection.start(),
               ]);
               await Future<void>.delayed(const Duration(milliseconds: 50));
-              expect(requests.where((r) => r.contains('orm')), hasLength(1));
+              expect(
+                requests.where((r) => r.contains('chicken')),
+                hasLength(1),
+              );
               if (!fails) {
-                expect(connection.repository.getString('who'), 'orm');
+                expect(connection.repository.getString('who'), 'chicken');
               }
             });
           }
@@ -160,9 +162,9 @@ void main() {
           'quick context changes ask only for the last ($interval)',
           () async {
             final connection = connect(mode, interval);
-            await connection.start(context: _context('ling'));
+            await connection.start(context: _context('pastry'));
             await Future.wait([
-              for (final user in ['kwong', 'fiona', 'orm'])
+              for (final user in ['kwong', 'fiona', 'chicken'])
                 connection.setContext(
                   _context(user),
                   const Duration(seconds: 2),
@@ -177,12 +179,12 @@ void main() {
           '20 callers share a context change that fails ($interval)',
           () async {
             final connection = connect(mode, interval);
-            await connection.start(context: _context('ling'));
+            await connection.start(context: _context('pastry'));
             response = 'HTTP/1.1 503 Unavailable\r\ncontent-length: 0\r\n\r\n';
             final results = await Future.wait([
               for (var i = 0; i < 20; i++)
                 connection.setContext(
-                  _context('orm'),
+                  _context('chicken'),
                   const Duration(milliseconds: 150),
                 ),
             ]);
@@ -197,14 +199,14 @@ void main() {
             "features as its own${fails ? ', when it fails' : ''}", () async {
           final connection = connect(mode, const Duration(minutes: 1));
           await connection.setContext(
-            _context('orm'),
+            _context('chicken'),
             const Duration(seconds: 2),
           );
           expect(connection.repository.readyness, Readyness.Ready);
           release = Completer();
           response = fails
               ? 'HTTP/1.1 503 Unavailable\r\ncontent-length: 0\r\n\r\n'
-              : response.replaceFirst('"value":"orm"', '"value":"kwg"');
+              : response.replaceFirst('"value":"chicken"', '"value":"durians"');
           final started = connection.startAndWait(
             const Duration(milliseconds: 300),
             context: _context('kwong'),
@@ -217,14 +219,14 @@ void main() {
           expect(await started, fails ? Readyness.Stale : Readyness.Ready);
           expect(connection.contextChangePending, fails);
           expect(requests.where((r) => r.contains('kwong')), hasLength(1));
-          if (!fails) expect(connection.repository.getString('who'), 'kwg');
+          if (!fails) expect(connection.repository.getString('who'), 'durians');
         });
       }
 
       if (mode == FeatureHubUpdateMode.passivePolling) {
         test('a read and a context change at once ask once for it', () async {
           final connection = connect(mode, const Duration(milliseconds: 5));
-          await connection.start(context: _context('ling'));
+          await connection.start(context: _context('pastry'));
           // (long enough for the read to ask)
           await Future<void>.delayed(const Duration(milliseconds: 20));
           await connection.refreshIfStale();
@@ -232,12 +234,12 @@ void main() {
           await Future<void>.delayed(const Duration(milliseconds: 20));
           final read = connection.refreshIfStale();
           await connection.setContext(
-            _context('orm'),
+            _context('chicken'),
             const Duration(seconds: 2),
           );
           await read;
-          expect(requests.where((r) => r.contains('orm')), hasLength(1));
-          expect(connection.repository.getString('who'), 'orm');
+          expect(requests.where((r) => r.contains('chicken')), hasLength(1));
+          expect(connection.repository.getString('who'), 'chicken');
         });
       }
     });

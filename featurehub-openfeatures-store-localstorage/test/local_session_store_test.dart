@@ -172,9 +172,13 @@ void main() {
     const serverKey = 'default/env/key';
     FeatureStoreTarget contextTarget(
       ClientFeatureRepository repository,
-      String user,
-    ) {
-      final context = mapEvaluationContext({'targetingKey': user});
+      String user, {
+      String plan = 'basic',
+    }) {
+      final context = mapEvaluationContext({
+        'targetingKey': user,
+        'plan': plan,
+      });
       return FeatureStoreTarget(
         repository: repository,
         host: _host,
@@ -186,9 +190,14 @@ void main() {
 
     /// Starts [repository] for [user], as the connection does after the
     /// stores attach.
-    void startFor(ClientFeatureRepository repository, String user) {
+    void startFor(
+      ClientFeatureRepository repository,
+      String user, {
+      String plan = 'basic',
+    }) {
       mapEvaluationContext({
         'targetingKey': user,
+        'plan': plan,
       }).applyTo(repository.clientContext);
       repository.clientContext.build();
     }
@@ -230,7 +239,7 @@ void main() {
         ]);
         await _pump();
 
-        startFor(repo, 'orm');
+        startFor(repo, 'ling', plan: 'premium');
         repo.notify(SSEResultState.features, [
           _feature('a', 2, key: 'colour', value: 'fiona'),
         ]);
@@ -238,11 +247,14 @@ void main() {
         await store.close();
 
         expect(storage.items, hasLength(2), reason: 'one per context');
-        for (final (user, colour) in [('ling', 'chago'), ('orm', 'fiona')]) {
+        for (final (plan, colour) in [
+          ('basic', 'chago'),
+          ('premium', 'fiona'),
+        ]) {
           final next = ClientFeatureRepository();
           final s = LocalSessionStore(storage: storage);
-          await s.attach(contextTarget(next, user));
-          expect(next.evaluate('colour').value, colour, reason: user);
+          await s.attach(contextTarget(next, 'ling', plan: plan));
+          expect(next.evaluate('colour').value, colour, reason: plan);
           await s.close();
           next.shutdown();
         }

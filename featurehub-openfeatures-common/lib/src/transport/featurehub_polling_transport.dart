@@ -137,6 +137,7 @@ class FeatureHubRestClient {
     // with client-evaluated keys the server sends every strategy and they are
     // applied locally, so the context is never sent to the server
     if (!_clientEvaluated) {
+      _repository.clientContext.restrictToOneUser();
       _repository.clientContext.registerChangeHandler((header) async {
         if (header != xFeatureHubHeader) _changes++;
         xFeatureHubHeader = header;

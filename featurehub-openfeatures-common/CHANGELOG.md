@@ -3,6 +3,10 @@ featurehub_openfeatures_common 1.0.0
 This package replaces `featurehub_client_sdk` (whose history follows) as the common basis of the FeatureHub
 OpenFeature providers for Dart.
 
+* A server-evaluated key is for one user, and this is now enforced wherever the context is sent: once a user is known, a
+  context with another user key (or going to or from none) throws an `AnotherUserException` (an
+  `InvalidContextException`) from `FeatureHubConnection.setContext` and `start`, and from `ClientContext.build()`.
+  Nothing is requested and the context stays as it was. Close the connection and create a new one for another user
 * Every request to FeatureHub Edge carries `sdk_version=2` (`edgeSdkVersion`), the protocol generation, and the SDK's
   query parameters come in a fixed order so equal requests have equal URLs for a cache in front of Edge: polling sends
   `apiKey`, `contextSha`, `sdk_version`; streaming sends `contextSha` (the context's sha256, or `0`) then

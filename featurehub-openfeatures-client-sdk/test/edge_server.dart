@@ -1,7 +1,7 @@
 // A minimal FeatureHub Edge, run as a hybrid (VM-side) server so the same
 // tests can run on the VM and in a browser. It sends the port, then serves
 // GET /features?apiKey=... (polling, JSON) and `GET /features/<apiKey>`
-// (SSE). The `who` feature is the userkey from the x-featurehub header or
+// (SSE). The `who` feature is the shop from the x-featurehub header or
 // xfeaturehub query parameter. The first request for an API key ending in
 // "slow" is left unanswered.
 //
@@ -50,11 +50,11 @@ Future<void> hybridMain(StreamChannel<Object?> channel) async {
 
     if (request.uri.path == '/api/features') {
       final params = request.uri.queryParametersAll;
-      final userkey = params['userkey']?.single;
+      final shop = params['shop']?.single;
       // the features as the server SDK's snapshot store would give them for
       // this context (the bundle has no strategies), with an ETag of their
       // versions and the context
-      final delivered = bundle(userkey == null ? null : 'userkey=$userkey');
+      final delivered = bundle(shop == null ? null : 'shop=$shop');
       final repository = fh.ClientFeatureRepository()
         ..notify(SSEResultState.features, delivered);
       final context = fh.mapEvaluationContext({
@@ -77,7 +77,7 @@ Future<void> hybridMain(StreamChannel<Object?> channel) async {
       ];
       repository.shutdown();
       final etag =
-          '"${userkey ?? ''}|${features.map((f) => '${f.id}:${f.version}').join('|')}"';
+          '"${shop ?? ''}|${features.map((f) => '${f.id}:${f.version}').join('|')}"';
       final ifNoneMatch = request.headers.value('if-none-match');
       final notModified = ifNoneMatch == etag;
       log.add({

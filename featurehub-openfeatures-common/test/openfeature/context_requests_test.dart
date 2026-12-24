@@ -16,8 +16,7 @@ import 'package:featurehub_sse_client/featurehub_sse_client.dart'
 import 'package:test/test.dart';
 
 const _wait = Duration(seconds: 2);
-MappedContext _context(String user) =>
-    mapEvaluationContext({'targetingKey': user});
+MappedContext _context(String shop) => mapEvaluationContext({'shop': shop});
 
 void main() {
   late HttpServer server;
@@ -35,7 +34,7 @@ void main() {
     server.listen((request) async {
       final header = request.headers.value('x-featurehub');
       final user =
-          header?.split('=').last ?? request.uri.queryParameters['userkey']!;
+          header?.split('=').last ?? request.uri.queryParameters['shop']!;
       final ifNoneMatch = request.headers.value('if-none-match');
       requests.add((user: user, ifNoneMatch: ifNoneMatch));
       await held?.future;
@@ -90,7 +89,7 @@ void main() {
                 mode: FeatureHubUpdateMode.passivePolling,
                 pollInterval: interval,
               );
-        return connection.start(context: _context('ling'));
+        return connection.start(context: _context('pastry'));
       }
 
       tearDown(() => connection.close());
@@ -98,39 +97,39 @@ void main() {
       test('going back to the last context fetched loads its features '
           'again', () async {
         await start();
-        failing = {'orm'};
+        failing = {'chicken'};
         await connection.setContext(
-          _context('orm'),
+          _context('chicken'),
           const Duration(milliseconds: 100),
         );
         expect(connection.contextChangePending, true);
         expect(
-          await connection.setContext(_context('ling'), _wait),
+          await connection.setContext(_context('pastry'), _wait),
           Readyness.Ready,
         );
-        expect(connection.repository.getString('who'), 'ling');
-        expect(requests.last, (user: 'ling', ifNoneMatch: null));
+        expect(connection.repository.getString('who'), 'pastry');
+        expect(requests.last, (user: 'pastry', ifNoneMatch: null));
       });
 
       test('going back before the other context was fetched', () async {
         await start();
         held = Completer();
         // a refresh in flight, so the changes' requests wait for it
-        final away = connection.setContext(_context('orm'), _wait);
-        final back = connection.setContext(_context('ling'), _wait);
+        final away = connection.setContext(_context('chicken'), _wait);
+        final back = connection.setContext(_context('pastry'), _wait);
         held!.complete();
         held = null;
         await Future.wait([away, back]);
         expect(connection.repository.readyness, Readyness.Ready);
-        expect(connection.repository.getString('who'), 'ling');
+        expect(connection.repository.getString('who'), 'pastry');
       });
 
       test('asking for a context again after its request failed makes '
           'another; nothing else does', () async {
         await start();
-        failing = {'orm'};
+        failing = {'chicken'};
         await connection.setContext(
-          _context('orm'),
+          _context('chicken'),
           const Duration(milliseconds: 100),
         );
         expect(requests, hasLength(2));
@@ -138,7 +137,7 @@ void main() {
         expect(requests, hasLength(2));
         // a resolution only waits
         await connection.setContext(
-          _context('orm'),
+          _context('chicken'),
           const Duration(milliseconds: 100),
           askAgain: false,
         );
@@ -146,13 +145,13 @@ void main() {
 
         failing = {};
         expect(
-          await connection.setContext(_context('orm'), _wait),
+          await connection.setContext(_context('chicken'), _wait),
           Readyness.Ready,
         );
         expect(requests, hasLength(3));
-        expect(connection.repository.getString('who'), 'orm');
+        expect(connection.repository.getString('who'), 'chicken');
         // its features have arrived: nothing to ask for
-        await connection.setContext(_context('orm'), _wait);
+        await connection.setContext(_context('chicken'), _wait);
         expect(requests, hasLength(3));
       });
 
@@ -161,9 +160,9 @@ void main() {
         minPollingInterval = const Duration(milliseconds: 1);
         addTearDown(() => minPollingInterval = defaultMinPollingInterval);
         await start(const Duration(milliseconds: 200));
-        failing = {'orm'};
+        failing = {'chicken'};
         await connection.setContext(
-          _context('orm'),
+          _context('chicken'),
           const Duration(milliseconds: 50),
         );
         failing = {};
@@ -173,17 +172,17 @@ void main() {
         await connection.refreshIfStale();
         expect(requests, hasLength(3));
         expect(connection.repository.readyness, Readyness.Ready);
-        expect(connection.repository.getString('who'), 'orm');
+        expect(connection.repository.getString('who'), 'chicken');
       });
 
       test('asking for it while its request is in flight waits for '
           'that one', () async {
         await start();
         held = Completer();
-        final first = connection.setContext(_context('orm'), _wait);
+        final first = connection.setContext(_context('chicken'), _wait);
         var answered = false;
         final second = connection
-            .setContext(_context('orm'), _wait)
+            .setContext(_context('chicken'), _wait)
             .whenComplete(() => answered = true);
         await Future<void>.delayed(const Duration(milliseconds: 50));
         expect(answered, false);
@@ -201,7 +200,7 @@ void main() {
     test('once closed, nothing asks (${mode.name})', () async {
       minPollingInterval = const Duration(milliseconds: 1);
       addTearDown(() => minPollingInterval = defaultMinPollingInterval);
-      failing = {'ling'};
+      failing = {'pastry'};
       final connection = FeatureHubConnection(
         host: 'http://127.0.0.1:${server.port}',
         apiKey: 'env/key',
@@ -212,14 +211,14 @@ void main() {
           delay: Duration(milliseconds: 150),
         ),
       );
-      unawaited(connection.start(context: _context('ling')));
+      unawaited(connection.start(context: _context('pastry')));
       await Future<void>.delayed(const Duration(milliseconds: 80));
       expect(requests, hasLength(1));
       await connection.close();
-      connection.repository.clientContext.userKey('orm').build();
+      connection.repository.clientContext.attr('shop', 'chicken').build();
       await Future<void>.delayed(const Duration(milliseconds: 200));
       await connection.refreshIfStale();
-      await connection.start(context: _context('orm'));
+      await connection.start(context: _context('chicken'));
       await Future<void>.delayed(const Duration(milliseconds: 50));
       expect(requests, hasLength(1));
     });
@@ -235,15 +234,15 @@ void main() {
     await connection.start(context: _context('kwong'));
     repository.notify(SSEResultState.features, const <Object>[]);
     await pumpEventQueue();
-    final ling = connection.setContext(_context('ling'), _wait);
-    // ling's features, and the change, before any event is delivered
+    final pastry = connection.setContext(_context('pastry'), _wait);
+    // pastry's features, and the change, before any event is delivered
     repository.notify(SSEResultState.features, const <Object>[]);
-    final orm = connection.setContext(_context('orm'), _wait);
+    final chicken = connection.setContext(_context('chicken'), _wait);
     repository.notify(SSEResultState.failure, null);
-    await Future.wait([ling, orm]);
+    await Future.wait([pastry, chicken]);
     await pumpEventQueue();
     expect(connection.contextUnavailable, true);
-    await connection.setContext(_context('ling'), _wait);
+    await connection.setContext(_context('pastry'), _wait);
     expect(connection.contextUnavailable, false);
   });
 
@@ -257,7 +256,7 @@ void main() {
       );
       repository = connection.repository;
       addTearDown(connection.close);
-      await connection.start(context: _context('ling'));
+      await connection.start(context: _context('pastry'));
     });
 
     void features() =>
@@ -272,7 +271,7 @@ void main() {
 
     test('is waited for until its features arrive', () async {
       features();
-      final changed = connection.setContext(_context('orm'), _wait);
+      final changed = connection.setContext(_context('chicken'), _wait);
       expect(await finished(changed), false);
       expect(repository.readyness, Readyness.Stale);
       features();
@@ -280,8 +279,8 @@ void main() {
     });
 
     test('is waited for again before any features have arrived', () async {
-      final first = connection.setContext(_context('orm'), _wait);
-      final again = connection.setContext(_context('orm'), _wait);
+      final first = connection.setContext(_context('chicken'), _wait);
+      final again = connection.setContext(_context('chicken'), _wait);
       expect(await finished(again), false);
       features();
       expect(await Future.wait([first, again]), [
@@ -293,7 +292,7 @@ void main() {
     test('is waited for no longer once closed', () async {
       features();
       final changed = connection.setContext(
-        _context('orm'),
+        _context('chicken'),
         const Duration(seconds: 20),
       );
       expect(await finished(changed), false);
@@ -309,13 +308,13 @@ void main() {
     final connection = FeatureHubConnection(
       transportFactory: (target) => transport = _FailingOnce(target.repository),
     );
-    await connection.start(context: _context('ling'));
+    await connection.start(context: _context('pastry'));
     await expectLater(
-      connection.setContext(_context('orm'), _wait),
+      connection.setContext(_context('chicken'), _wait),
       throwsStateError,
     );
     expect(
-      await connection.setContext(_context('orm'), _wait),
+      await connection.setContext(_context('chicken'), _wait),
       Readyness.Ready,
     );
     expect(transport.asked, 2);

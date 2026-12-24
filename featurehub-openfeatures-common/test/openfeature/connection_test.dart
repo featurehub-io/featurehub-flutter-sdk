@@ -50,7 +50,7 @@ class _Edge {
   Future<void> stop() => _server.close(force: true);
 
   static String _colour(String? header) {
-    final match = RegExp(r'userkey=([^,]*)').firstMatch(header ?? '');
+    final match = RegExp(r'shop=([^,]*)').firstMatch(header ?? '');
     return match == null ? 'anonymous' : Uri.decodeQueryComponent(match[1]!);
   }
 
@@ -177,7 +177,7 @@ void main() {
             'x-team': 'web',
             // the SDK's own protocol headers win, in any case
             // (conformance: extra-headers-precedence)
-            'X-FeatureHub': 'userkey=someone-else',
+            'X-FeatureHub': 'shop=someone-else',
             'If-None-Match': '"kwong-pastry"',
             'LAST-EVENT-ID': 'chago',
           },
@@ -185,7 +185,7 @@ void main() {
           httpClient: httpClient,
         );
         await connection.start(
-          context: mapEvaluationContext({'targetingKey': 'fred'}),
+          context: mapEvaluationContext({'shop': 'pastry'}),
         );
         await connection.waitForReady(const Duration(seconds: 5));
         await connection.close();
@@ -195,7 +195,7 @@ void main() {
         expect(request.headers.value('x-team'), 'web');
         // the context header is still the SDK's own, and the other
         // protocol headers are not sent from the extra headers
-        expect(request.headers['x-featurehub'], ['userkey=fred']);
+        expect(request.headers['x-featurehub'], ['shop=pastry']);
         expect(request.headers.value('if-none-match'), isNull);
         expect(request.headers.value('last-event-id'), isNull);
         if (mode == FeatureHubUpdateMode.streaming) {
@@ -214,22 +214,22 @@ void main() {
           mode: mode,
         );
         await connection.start(
-          context: mapEvaluationContext({'targetingKey': 'fred'}),
+          context: mapEvaluationContext({'shop': 'pastry'}),
         );
         await connection.waitForReady(const Duration(seconds: 5));
-        expect(connection.repository.evaluate('colour').value, 'fred');
+        expect(connection.repository.evaluate('colour').value, 'pastry');
 
         final readiness = await connection.setContext(
-          mapEvaluationContext({'targetingKey': 'mary'}),
+          mapEvaluationContext({'shop': 'chicken'}),
           const Duration(seconds: 5),
         );
         expect(readiness, Readyness.Ready);
-        expect(connection.repository.evaluate('colour').value, 'mary');
+        expect(connection.repository.evaluate('colour').value, 'chicken');
 
         // the same context again does not refetch
         final count = edge.requests.length;
         await connection.setContext(
-          mapEvaluationContext({'targetingKey': 'mary'}),
+          mapEvaluationContext({'shop': 'chicken'}),
           const Duration(seconds: 5),
         );
         expect(edge.requests.length, count);
@@ -242,7 +242,7 @@ void main() {
           host: edge.host,
           apiKey: 'a/b/c*d',
           mode: mode,
-          headers: const {'x-featurehub': 'userkey=ormkorn', 'x-team': 'uni'},
+          headers: const {'x-featurehub': 'shop=ormkorn', 'x-team': 'uni'},
         );
         await connection.start();
         await connection.waitForReady(const Duration(seconds: 5));
@@ -260,7 +260,7 @@ void main() {
         );
         expect(connection.clientEvaluated, true);
         await connection.start(
-          context: mapEvaluationContext({'targetingKey': 'fred'}),
+          context: mapEvaluationContext({'shop': 'pastry'}),
         );
         await connection.waitForReady(const Duration(seconds: 5));
         expect(connection.repository.evaluate('colour').value, 'anonymous');
@@ -490,7 +490,7 @@ void main() {
 
       await connection.refreshIfStale();
       await connection.setContext(
-        mapEvaluationContext({'targetingKey': 'fred'}),
+        mapEvaluationContext({'shop': 'pastry'}),
         const Duration(milliseconds: 200),
       );
       expect(edge.requests, hasLength(1));
@@ -563,13 +563,11 @@ void main() {
         mode: FeatureHubUpdateMode.passivePolling,
         pollInterval: const Duration(milliseconds: 1),
       );
-      await connection.start(
-        context: mapEvaluationContext({'targetingKey': 'ling'}),
-      );
+      await connection.start(context: mapEvaluationContext({'shop': 'pastry'}));
       await connection.waitForReady(const Duration(seconds: 5));
-      expect(connection.repository.evaluate('colour').value, 'ling');
+      expect(connection.repository.evaluate('colour').value, 'pastry');
 
-      // a refresh for ling is still in flight when the context changes
+      // a refresh for pastry is still in flight when the context changes
       edge.delay = const Duration(milliseconds: 300);
       await Future<void>.delayed(const Duration(milliseconds: 5));
       final refresh = connection.refreshIfStale();
@@ -577,12 +575,12 @@ void main() {
       expect(edge.requests, hasLength(2), reason: 'the refresh was sent');
 
       final readiness = await connection.setContext(
-        mapEvaluationContext({'targetingKey': 'orm'}),
+        mapEvaluationContext({'shop': 'chicken'}),
         const Duration(seconds: 5),
       );
       expect(readiness, Readyness.Ready);
       expect(connection.contextChangePending, false);
-      expect(connection.repository.evaluate('colour').value, 'orm');
+      expect(connection.repository.evaluate('colour').value, 'chicken');
       await refresh;
       await connection.close();
     },
@@ -595,15 +593,13 @@ void main() {
       mode: FeatureHubUpdateMode.passivePolling,
       pollInterval: const Duration(milliseconds: 1),
     );
-    await connection.start(
-      context: mapEvaluationContext({'targetingKey': 'ling'}),
-    );
+    await connection.start(context: mapEvaluationContext({'shop': 'pastry'}));
     await connection.close();
     final count = edge.requests.length;
     await Future<void>.delayed(const Duration(milliseconds: 5));
     await connection.refreshIfStale();
     await connection.setContext(
-      mapEvaluationContext({'targetingKey': 'orm'}),
+      mapEvaluationContext({'shop': 'chicken'}),
       const Duration(milliseconds: 100),
     );
     expect(edge.requests, hasLength(count));

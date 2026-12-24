@@ -17,8 +17,7 @@ import 'package:featurehub_openfeatures_common/featurehub_openfeatures_common.da
 import 'package:test/test.dart';
 
 const _wait = Duration(seconds: 5);
-MappedContext _context(String user) =>
-    mapEvaluationContext({'targetingKey': user});
+MappedContext _context(String shop) => mapEvaluationContext({'shop': shop});
 
 Object _who(String? user) => [
   {'id': 'w', 'key': 'who', 'version': 1, 'type': 'STRING', 'value': user},
@@ -33,7 +32,7 @@ void main() {
 
   String? userOf(HttpRequest r) =>
       r.headers.value('x-featurehub')?.split('=').last ??
-      r.uri.queryParameters['userkey'];
+      r.uri.queryParameters['shop'];
 
   setUp(() async {
     requests = [];
@@ -103,11 +102,11 @@ void main() {
       final connection = connect(mode);
       await connection.startAndWait(_wait, context: _context('tofu'));
       for (var ms = 0; ms <= 30; ms += 3) {
-        final first = connection.setContext(_context('ling$ms'), _wait);
+        final first = connection.setContext(_context('pastry$ms'), _wait);
         if (ms > 0) await Future<void>.delayed(Duration(milliseconds: ms));
-        await connection.setContext(_context('orm$ms'), _wait);
+        await connection.setContext(_context('chicken$ms'), _wait);
         await first;
-        expect(connection.repository.getString('who'), 'orm$ms');
+        expect(connection.repository.getString('who'), 'chicken$ms');
       }
       expect(requests.length, greaterThan(12));
       for (final r in requests) {
@@ -129,7 +128,7 @@ void main() {
           await connection.startAndWait(_wait, context: _context('tofu'));
           final asked = Completer<void>();
           final answer = Completer<void>();
-          special['ling'] = (request) async {
+          special['pastry'] = (request) async {
             asked.complete();
             await answer.future;
             request.response.statusCode = status;
@@ -137,16 +136,16 @@ void main() {
             await request.response.close();
             return true;
           };
-          final ling = connection.setContext(_context('ling'), _wait);
+          final pastry = connection.setContext(_context('pastry'), _wait);
           await asked.future;
           final ormAsked = Completer<void>();
           final ormAnswer = Completer<void>();
-          special['orm'] = (_) async {
+          special['chicken'] = (_) async {
             ormAsked.complete();
             await ormAnswer.future;
             return false;
           };
-          final orm = connection.setContext(_context('orm'), _wait);
+          final chicken = connection.setContext(_context('chicken'), _wait);
           answer.complete();
           // it is handled while the change is still in progress
           await ormAsked.future;
@@ -155,14 +154,14 @@ void main() {
           expect(connection.connectionFailed, false);
           expect(connection.environmentStale, false);
           ormAnswer.complete();
-          expect(await Future.wait([ling, orm]), [
+          expect(await Future.wait([pastry, chicken]), [
             Readyness.Ready,
             Readyness.Ready,
           ]);
           expect(connection.connectionFailed, false);
           expect(connection.environmentStale, false);
-          expect(connection.repository.getString('who'), 'orm');
-          expect(requests.map(userOf), ['tofu', 'ling', 'orm']);
+          expect(connection.repository.getString('who'), 'chicken');
+          expect(requests.map(userOf), ['tofu', 'pastry', 'chicken']);
 
           // the new one's own rejection is
           special['juad'] = (request) async {
@@ -187,7 +186,7 @@ void main() {
         await connection.startAndWait(_wait, context: _context('tofu'));
         final asked = Completer<void>();
         final answer = Completer<void>();
-        special['ling'] = (request) async {
+        special['pastry'] = (request) async {
           if (asked.isCompleted) return false;
           asked.complete();
           await answer.future;
@@ -195,30 +194,31 @@ void main() {
           await request.response.close();
           return true;
         };
-        final changes = [connection.setContext(_context('ling'), _wait)];
+        final changes = [connection.setContext(_context('pastry'), _wait)];
         await asked.future;
         changes
-          ..add(connection.setContext(_context('orm'), _wait))
-          ..add(connection.setContext(_context('ling'), _wait));
+          ..add(connection.setContext(_context('chicken'), _wait))
+          ..add(connection.setContext(_context('pastry'), _wait));
         answer.complete();
         await Future.wait(changes);
         expect(connection.connectionFailed, false);
         expect(connection.repository.readyness, Readyness.Ready);
-        expect(connection.repository.getString('who'), 'ling');
-        expect(requests.where((r) => userOf(r) == 'ling').length, 2);
+        expect(connection.repository.getString('who'), 'pastry');
+        expect(requests.where((r) => userOf(r) == 'pastry').length, 2);
       });
     }
   }
 
   test('a request made directly, changed back to its context meanwhile, waits '
       'for another', () async {
-    final repo = ClientFeatureRepository()..clientContext.userKey('ling');
+    final repo = ClientFeatureRepository()
+      ..clientContext.attr('shop', 'pastry');
     final client = FeatureHubRestClient('http://127.0.0.1:${server.port}', [
       'env/key',
     ], repo);
     final answer = Completer<void>();
     final asked = Completer<void>();
-    special['ling'] = (request) async {
+    special['pastry'] = (request) async {
       if (asked.isCompleted) return false;
       asked.complete();
       await answer.future;
@@ -226,12 +226,12 @@ void main() {
     };
     final request = client.request();
     await asked.future;
-    repo.clientContext.userKey('orm').build();
-    repo.clientContext.userKey('ling').build();
+    repo.clientContext.attr('shop', 'chicken').build();
+    repo.clientContext.attr('shop', 'pastry').build();
     answer.complete();
     await request;
-    expect(requests.map(userOf), ['ling', 'ling']);
-    expect(repo.getString('who'), 'ling');
+    expect(requests.map(userOf), ['pastry', 'pastry']);
+    expect(repo.getString('who'), 'pastry');
   });
 
   test(
@@ -241,7 +241,7 @@ void main() {
       await connection.startAndWait(_wait, context: _context('tofu'));
       final asked = Completer<void>();
       final answer = Completer<void>();
-      special['ling'] = (request) async {
+      special['pastry'] = (request) async {
         final response = request.response;
         response.headers.contentType = ContentType('text', 'event-stream');
         response.bufferOutput = false;
@@ -253,41 +253,41 @@ void main() {
         await response.flush();
         return true;
       };
-      final ling = connection.setContext(_context('ling'), _wait);
+      final pastry = connection.setContext(_context('pastry'), _wait);
       await asked.future;
-      final orm = connection.setContext(_context('orm'), _wait);
+      final chicken = connection.setContext(_context('chicken'), _wait);
       answer.complete();
-      await Future.wait([ling, orm]);
+      await Future.wait([pastry, chicken]);
       expect(connection.environmentStale, false);
-      expect(connection.repository.getString('who'), 'orm');
+      expect(connection.repository.getString('who'), 'chicken');
     },
   );
 
   test('a request made directly: a rejection for an earlier context is not '
       'the end', () async {
-    final repo = ClientFeatureRepository()..clientContext.userKey('tofu');
+    final repo = ClientFeatureRepository()..clientContext.attr('shop', 'tofu');
     final client = FeatureHubRestClient('http://127.0.0.1:${server.port}', [
       'env/key',
     ], repo);
     await client.request();
     final answer = Completer<void>();
     final asked = Completer<void>();
-    special['ling'] = (request) async {
+    special['pastry'] = (request) async {
       asked.complete();
       await answer.future;
       request.response.statusCode = 403;
       await request.response.close();
       return true;
     };
-    repo.clientContext.userKey('ling').build();
+    repo.clientContext.attr('shop', 'pastry').build();
     final request = client.request(force: true);
     await asked.future;
-    repo.clientContext.userKey('orm').build();
+    repo.clientContext.attr('shop', 'chicken').build();
     answer.complete();
     await request;
     expect(client.isConnectionDead, false);
     expect(repo.connectionFailed, false);
-    expect(repo.getString('who'), 'orm');
+    expect(repo.getString('who'), 'chicken');
   });
 
   group('a transport of your own', () {
@@ -303,20 +303,20 @@ void main() {
         },
       );
       addTearDown(connection.close);
-      await connection.start(context: _context('ling'));
+      await connection.start(context: _context('pastry'));
     }
 
     test('names the context its features are for, and late ones are '
         'ignored', () async {
       await start();
-      final ling = target.receiver(forContext: target.contextHeader);
-      ling.notify(SSEResultState.features, _who('ling'));
-      expect(connection.repository.getString('who'), 'ling');
+      final pastry = target.receiver(forContext: target.contextHeader);
+      pastry.notify(SSEResultState.features, _who('pastry'));
+      expect(connection.repository.getString('who'), 'pastry');
 
-      final change = connection.setContext(_context('orm'), _wait);
-      final orm = target.receiver(forContext: target.contextHeader);
-      expect([ling.isCurrent, orm.isCurrent], [false, true]);
-      ling
+      final change = connection.setContext(_context('chicken'), _wait);
+      final chicken = target.receiver(forContext: target.contextHeader);
+      expect([pastry.isCurrent, chicken.isCurrent], [false, true]);
+      pastry
         ..notify(SSEResultState.features, _who('late'))
         ..notify(SSEResultState.feature, {
           'id': 'w',
@@ -329,16 +329,16 @@ void main() {
         ..notify(SSEResultState.failure, null)
         ..markEnvironmentStale();
       expect(connection.contextChangePending, true);
-      expect(connection.repository.getString('who'), 'ling');
+      expect(connection.repository.getString('who'), 'pastry');
       expect(connection.connectionFailed, false);
       expect(connection.environmentStale, false);
 
-      orm.notify(SSEResultState.features, _who('orm'));
+      chicken.notify(SSEResultState.features, _who('chicken'));
       expect(await change, Readyness.Ready);
-      expect(connection.repository.getString('who'), 'orm');
-      orm.notify(SSEResultState.failure, null);
+      expect(connection.repository.getString('who'), 'chicken');
+      chicken.notify(SSEResultState.failure, null);
       expect(connection.connectionFailed, true);
-      // the features held are still orm's
+      // the features held are still chicken's
       expect(connection.contextUnavailable, false);
     });
 
@@ -346,22 +346,22 @@ void main() {
         'changed back', () async {
       await start();
       final first = target.receiver(forContext: target.contextHeader);
-      unawaited(connection.setContext(_context('orm'), _wait));
-      unawaited(connection.setContext(_context('ling'), _wait));
+      unawaited(connection.setContext(_context('chicken'), _wait));
+      unawaited(connection.setContext(_context('pastry'), _wait));
       final now = target.receiver(forContext: target.contextHeader);
       expect(first.contextHeader, now.contextHeader);
       expect([first.isCurrent, now.isCurrent], [false, true]);
       // building the same context again is no change
       connection.repository.clientContext.build();
       expect(now.isCurrent, true);
-      now.notify(SSEResultState.features, _who('ling'));
+      now.notify(SSEResultState.features, _who('pastry'));
     });
 
     test('may still notify the repository directly, and with no context sent '
         'its features are always current', () async {
       await start(sendContext: false);
       final receiver = target.receiver(forContext: null);
-      connection.repository.clientContext.userKey('orm').build();
+      connection.repository.clientContext.attr('shop', 'chicken').build();
       receiver.notify(SSEResultState.features, _who('anyone'));
       expect(connection.repository.getString('who'), 'anyone');
       target.repository.notify(SSEResultState.features, _who('direct'));
@@ -374,7 +374,7 @@ void main() {
     Dio dio() => Dio(
       BaseOptions(
         headers: {
-          'X-FeatureHub': 'userkey=wrong',
+          'X-FeatureHub': 'shop=wrong',
           'if-none-match': '"wrong"',
           'Last-Event-ID': 'wrong',
           'x-shop': 'kwong-pastry',
@@ -395,8 +395,8 @@ void main() {
       );
       await connection.start(context: mapEvaluationContext({}));
       check(requests.single);
-      await connection.setContext(_context('orm'), _wait);
-      check(requests.last, context: 'userkey=orm');
+      await connection.setContext(_context('chicken'), _wait);
+      check(requests.last, context: 'shop=chicken');
     });
 
     test('polling your own server, or updating a feature', () async {
@@ -417,7 +417,7 @@ void main() {
         requestTimeout: const Duration(milliseconds: 200),
         dio: own,
       );
-      await updater.update('who', const FeatureUpdate.value('orm'));
+      await updater.update('who', const FeatureUpdate.value('chicken'));
       check(requests.last);
       // the application's own Dio is as it was
       expect(own.options.headers, contains('X-FeatureHub'));

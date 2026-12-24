@@ -389,37 +389,35 @@ void main() {
         repository: repo,
         transport: transport,
       );
-      await connection.start(
-        context: mapEvaluationContext({'targetingKey': 'ling'}),
-      );
+      await connection.start(context: mapEvaluationContext({'shop': 'pastry'}));
     });
 
     test('a context change is Stale until its features arrive', () async {
       final states = await _record(repo);
       final readiness = await connection.setContext(
-        mapEvaluationContext({'targetingKey': 'orm'}),
+        mapEvaluationContext({'shop': 'chicken'}),
         const Duration(seconds: 2),
       );
       expect(readiness, Readyness.Ready);
       expect(states, [Readyness.Stale, Readyness.Ready]);
-      expect(repo.evaluate('kwong_pastry').value, 'userkey=orm');
+      expect(repo.evaluate('kwong_pastry').value, 'shop=chicken');
     });
 
     test('a failure during a context change ends the wait', () async {
       transport.fail = true;
       final readiness = await connection.setContext(
-        mapEvaluationContext({'targetingKey': 'orm'}),
+        mapEvaluationContext({'shop': 'chicken'}),
         const Duration(seconds: 30),
       );
       expect(readiness, Readyness.Stale);
       expect(repo.connectionFailed, true);
-      expect(repo.evaluate('kwong_pastry').value, 'userkey=ling');
+      expect(repo.evaluate('kwong_pastry').value, 'shop=pastry');
     });
 
     test('once the connection failed, nothing is fetched', () async {
       repo.notify(SSEResultState.failure, null);
       await connection.setContext(
-        mapEvaluationContext({'targetingKey': 'orm'}),
+        mapEvaluationContext({'shop': 'chicken'}),
         const Duration(seconds: 2),
       );
       expect(transport.contextChanges, 0);
@@ -428,7 +426,7 @@ void main() {
     test('an unanswered context change stays Stale', () async {
       transport.answer = false;
       final readiness = await connection.setContext(
-        mapEvaluationContext({'targetingKey': 'orm'}),
+        mapEvaluationContext({'shop': 'chicken'}),
         const Duration(milliseconds: 50),
       );
       expect(readiness, Readyness.Stale);
@@ -440,7 +438,7 @@ void main() {
       expect(connection.contextChangeStartedAt, isNull);
       transport.answer = false;
       await connection.setContext(
-        mapEvaluationContext({'targetingKey': 'orm'}),
+        mapEvaluationContext({'shop': 'chicken'}),
         const Duration(milliseconds: 20),
       );
       expect(connection.contextChangePending, true);
@@ -448,7 +446,7 @@ void main() {
 
       // the same context again waits again, and wakes when they arrive
       final again = connection.setContext(
-        mapEvaluationContext({'targetingKey': 'orm'}),
+        mapEvaluationContext({'shop': 'chicken'}),
         const Duration(seconds: 5),
       );
       await _pump();
@@ -456,14 +454,14 @@ void main() {
       expect(await again, Readyness.Ready);
       expect(connection.contextChangePending, false);
       expect(connection.contextChangeStartedAt, isNull);
-      expect(repo.evaluate('kwong_pastry').value, 'userkey=orm');
+      expect(repo.evaluate('kwong_pastry').value, 'shop=chicken');
       expect(transport.contextChanges, 1);
     });
 
     test('a context change is not pending once the source stops', () async {
       transport.answer = false;
       await connection.setContext(
-        mapEvaluationContext({'targetingKey': 'orm'}),
+        mapEvaluationContext({'shop': 'chicken'}),
         const Duration(milliseconds: 20),
       );
       repo.notify(SSEResultState.failure, null);
