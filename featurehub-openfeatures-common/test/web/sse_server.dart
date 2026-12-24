@@ -6,7 +6,8 @@
 // either way, without saying which). Polling requests
 // (GET /features?apiKey=...) are answered gzip-compressed. A key with
 // "/short" in it is sent its features and a bye, and the stream closed at
-// once, as a cache replaying a closed stream would.
+// once, as a cache replaying a closed stream would. The first request for a
+// key ending "/lost" is sent only an ack with an id, and closed.
 import 'dart:convert';
 import 'dart:io';
 
@@ -18,6 +19,7 @@ Future<void> hybridMain(StreamChannel<Object?> channel) async {
   channel.sink.add(server.port);
 
   var slowSeen = false;
+  var lostSeen = false;
   server.listen((request) async {
     if (request.uri.path.endsWith('/slow') && !slowSeen) {
       slowSeen = true;
@@ -76,6 +78,15 @@ Future<void> hybridMain(StreamChannel<Object?> channel) async {
 
     response.headers.contentType = ContentType('text', 'event-stream');
     response.bufferOutput = false;
+
+    if (request.uri.path.endsWith('/lost') && !lostSeen) {
+      lostSeen = true;
+      response.write('retry: 10\nid: 5\nevent: ack\ndata: {}\n\n');
+      await response.flush();
+      await Future<void>.delayed(const Duration(milliseconds: 300));
+      await response.close();
+      return;
+    }
 
     final features = [
       {

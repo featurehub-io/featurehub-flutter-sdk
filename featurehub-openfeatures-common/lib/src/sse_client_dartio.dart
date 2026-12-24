@@ -269,6 +269,9 @@ class EventSourceRepositoryListener {
           featureHubEventShowsConnectionWorks(event.event),
       shortConnectionThreshold: shortConnectionThreshold,
     );
+    // an id says every feature up to it is held, so none is kept until this
+    // connection has sent a full set (it may be for a changed context)
+    es.keepLastEventId = false;
     // only keep it if it has not been dropped while connecting
     if (generation == _generation) _es = es;
     return es;

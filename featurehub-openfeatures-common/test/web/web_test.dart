@@ -4,6 +4,7 @@ library;
 import 'dart:async';
 
 import 'package:featurehub_openfeatures_common/featurehub_openfeatures_common.dart';
+import 'package:featurehub_openfeatures_common/src/transport/streaming_limits.dart';
 import 'package:async/async.dart';
 import 'package:featurehub_sse_client/featurehub_sse_client.dart'
     show ReconnectPolicy;
@@ -180,6 +181,28 @@ void main() {
       expect(requests, hasLength(3));
       expect(requests.map((r) => r['lastEventId']).toSet(), {null});
       expect(requests.first['query'], 'contextSha=0&sdk_version=2');
+    });
+
+    // conformance: new-context-single-update
+    test('a connection lost before its features, after an event with an id, '
+        'is made again with no Last-Event-ID', () async {
+      shortConnectionThreshold = const Duration(milliseconds: 50);
+      addTearDown(
+        () => shortConnectionThreshold = defaultShortConnectionThreshold,
+      );
+      final repo = ClientFeatureRepository();
+      final listener = EventSourceRepositoryListener(
+        host,
+        'a/b/lost',
+        repo,
+        reconnectPolicy: const ReconnectPolicy(
+          delay: Duration(milliseconds: 10),
+        ),
+      );
+      await until(() => repo.readyness == Readyness.Ready);
+      final requests = [await messages.next as Map, await messages.next as Map];
+      expect(requests.map((r) => r['lastEventId']), [null, null]);
+      listener.close();
     });
 
     test('never sends the context for client-evaluated keys', () async {

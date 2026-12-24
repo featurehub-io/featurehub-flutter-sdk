@@ -273,7 +273,9 @@ class ClientFeatureRepository {
   /// [withoutOutdated]).
   bool get sourceSetReceived => _sourceSetReceived;
 
-  /// A context change is in progress: the next full set is its features.
+  /// A context change is in progress: the next full set is its features. Until
+  /// it arrives a single feature or a delete changes nothing, as those held are
+  /// the previous context's.
   bool _contextChanging = false;
 
   int _contextsReceived = 0;
@@ -353,7 +355,8 @@ class ClientFeatureRepository {
   /// the transport for the new context's features): readiness goes from
   /// [Readyness.Ready] to [Readyness.Stale], as the features held are for the
   /// old context. They are still resolved. The next full set of features
-  /// makes it Ready again. Does nothing unless Ready.
+  /// makes it Ready again. Until then single features and deletes change
+  /// nothing. Does nothing unless Ready.
   ///
   /// In catch and release mode that full set is applied at once, and discards
   /// the updates held back before it, which were for the old context. If it is
@@ -543,6 +546,7 @@ class ClientFeatureRepository {
           final received = _featureState(data);
           if (received == null) break;
           _raw(FeatureReceived(received, source));
+          if (_contextChanging) break;
           final feature = source == featureHubEdgeSource
               ? received
               : _notOutdated([received]).single;
@@ -560,6 +564,10 @@ class ClientFeatureRepository {
           // only the key (and id) are needed
           final feature = _deletedFeature(data);
           if (feature == null) break;
+          if (_contextChanging) {
+            _raw(FeatureDeleted(feature.key, feature.id, source));
+            break;
+          }
           // an update held back for it must not bring it back on release
           _catchReleaseStates.removeWhere((_, f) => _isDeleted(f, feature));
           _deleteFeature(feature);

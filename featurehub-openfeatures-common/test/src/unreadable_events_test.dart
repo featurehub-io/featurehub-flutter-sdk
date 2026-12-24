@@ -1,4 +1,5 @@
-// featurehub-protocol.yaml 1.6.0 last_event_id.unreadable_events
+// featurehub-protocol.yaml last_event_id.unreadable_events, and
+// repository.update_rule_new_context.until_then
 @TestOn('vm')
 library;
 
@@ -22,6 +23,63 @@ String _feature(int version) => jsonEncode({
 });
 
 void main() {
+  for (final (name, event) in [
+    ('a single feature', _event('feature', '5', _feature(5))),
+    ('a delete', _event('delete_feature', '5', '{"key":"keep-silent"}')),
+    ('an ack', _event('ack', '5', '{}')),
+  ]) {
+    test('a connection for a changed context, lost after $name and before its '
+        'full set, is made again with no Last-Event-ID', () async {
+      final requests = <(String?, String?)>[];
+      final third = Completer<void>();
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      server.listen((request) async {
+        requests.add((
+          request.headers.value('x-featurehub'),
+          request.headers.value('last-event-id'),
+        ));
+        final connection = requests.length;
+        final response = request.response
+          ..bufferOutput = false
+          ..headers.contentType = ContentType('text', 'event-stream');
+        response.write(
+          connection == 2
+              ? event
+              : _event('features', '1', '[${_feature(connection)}]'),
+        );
+        await response.flush();
+        if (connection == 2) await response.close();
+        if (connection == 3) third.complete();
+      });
+      final connection = FeatureHubConnection(
+        host: 'http://127.0.0.1:${server.port}',
+        apiKey: 'env/key',
+        reconnectPolicy: const ReconnectPolicy(
+          delay: Duration(milliseconds: 100),
+        ),
+      );
+      const wait = Duration(seconds: 5);
+      await connection.startAndWait(
+        wait,
+        context: mapEvaluationContext({'plan': 'basic'}),
+      );
+      final changed = connection.setContext(
+        mapEvaluationContext({'plan': 'premium'}),
+        wait,
+      );
+      await third.future.timeout(wait);
+      expect(await changed, Readyness.Ready);
+      expect(requests, [
+        ('plan=basic', null),
+        ('plan=premium', null),
+        ('plan=premium', null),
+      ]);
+      expect(connection.repository.getString('keep-silent'), 'v3');
+      await connection.close();
+      await server.close(force: true);
+    });
+  }
+
   /// The Last-Event-ID of each connection when the first sends a full set,
   /// [second], and a good update, the next a full set, and the third stays
   /// open.

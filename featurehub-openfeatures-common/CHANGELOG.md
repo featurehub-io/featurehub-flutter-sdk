@@ -7,6 +7,9 @@ OpenFeature providers for Dart.
   context with another user key (or going to or from none) throws an `AnotherUserException` (an
   `InvalidContextException`) from `FeatureHubConnection.setContext` and `start`, and from `ClientContext.build()`.
   Nothing is requested and the context stays as it was. Close the connection and create a new one for another user
+* While a changed context's features are awaited, a single feature or a delete changes nothing: the features held are
+  those from before the change, and the new full set replaces them. When streaming, no `Last-Event-ID` is kept until a
+  connection has sent a full set
 * Every request to FeatureHub Edge carries `sdk_version=2` (`edgeSdkVersion`), the protocol generation, and the SDK's
   query parameters come in a fixed order so equal requests have equal URLs for a cache in front of Edge: polling sends
   `apiKey`, `contextSha`, `sdk_version`; streaming sends `contextSha` (the context's sha256, or `0`) then
