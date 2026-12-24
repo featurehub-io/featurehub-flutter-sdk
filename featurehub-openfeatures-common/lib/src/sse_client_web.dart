@@ -83,6 +83,11 @@ class EventSourceRepositoryListener {
   /// True once the current connection has opened.
   bool _opened = false;
 
+  /// Whether the current event source has been sent an event id, which the
+  /// browser keeps and sends when it reconnects, but no full set yet.
+  bool _idWithoutFeatures = false;
+  bool _featuresReceived = false;
+
   /// A reset of [_attempts] earned by the open connection, made once it has
   /// lasted [shortConnectionThreshold].
   bool _resetDue = false;
@@ -171,6 +176,7 @@ class EventSourceRepositoryListener {
 
     final es = web.EventSource('${exactUri(url)}');
     _es = es;
+    _idWithoutFeatures = _featuresReceived = false;
     _startShortTimer(es);
 
     for (final type in _featureEvents) {
@@ -240,6 +246,8 @@ class EventSourceRepositoryListener {
   void _message(web.EventSource es, String type, web.MessageEvent msg) {
     if (!identical(_es, es)) return;
     if (featureHubEventShowsConnectionWorks(type)) _earnReset();
+    if (type == 'features') _featuresReceived = true;
+    _noteId(msg);
     final data = _data(msg);
     _log.fine('Event is $type value $data');
 
@@ -253,8 +261,12 @@ class EventSourceRepositoryListener {
     }
   }
 
+  void _noteId(web.MessageEvent msg) =>
+      _idWithoutFeatures = !_featuresReceived && msg.lastEventId.isNotEmpty;
+
   void _config(web.EventSource es, web.MessageEvent msg) {
     if (!identical(_es, es)) return;
+    _noteId(msg);
     _earnReset();
     final data = _data(msg);
     _log.fine('Config event $data');
@@ -282,6 +294,14 @@ class EventSourceRepositoryListener {
       if (_shortConnections == shortConnectionWarningAfter) {
         _log.warning(shortConnectionsWarning(_shortConnections));
       }
+      _disconnect();
+      _scheduleReconnect(_reconnectPolicy.delay);
+      return;
+    }
+
+    if (_idWithoutFeatures && es.readyState != web.EventSource.CLOSED) {
+      // the browser would send the id, and Edge would take it that every
+      // feature up to it is held: a new event source has none
       _disconnect();
       _scheduleReconnect(_reconnectPolicy.delay);
       return;
