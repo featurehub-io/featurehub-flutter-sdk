@@ -183,6 +183,13 @@ process must keep that store up to date. See the
   server it is intended for single-user batch processes and the like. **A
   server handling many users needs a client-evaluated key.**
 
+  This is enforced. The first resolution says who the user is (or the context
+  the provider is initialized with, if it has a `targetingKey`). A resolution
+  for another user then returns its default value with `INVALID_CONTEXT`, and
+  affects nothing else. One with no `targetingKey` is for an anonymous user,
+  so a flag read without one before the user is known makes the provider the
+  anonymous user's: give every resolution the user's `targetingKey`.
+
   If that one user's own attributes change, the bundle is fetched again
   for the new context. The resolution that changes it, and every resolution after it
   whatever its context, waits for the new bundle: resolutions are made one

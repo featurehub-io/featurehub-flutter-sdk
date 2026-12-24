@@ -79,7 +79,9 @@ class FeatureSnapshotClient {
                  receiveTimeout: requestTimeout,
                ),
              ),
-       );
+       ) {
+    if (sendContext) repository.clientContext.restrictToOneUser();
+  }
 
   int _requestsMade = 0;
 

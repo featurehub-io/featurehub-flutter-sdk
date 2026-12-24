@@ -24,7 +24,9 @@ final _log = Logger('featurehub_openfeature_client');
 ///   client-evaluated key exposes every rollout strategy to the device):
 ///   FeatureHub Edge evaluates the bundle for the application's evaluation
 ///   context: one user, one provider and one context. Never use a provider
-///   for more than one user: create a new one for another. When that user's
+///   for more than one user: create a new one for another. Another user's
+///   context (another `targetingKey`, or going to or from none) is refused
+///   with `invalidContext`. When that user's
 ///   own attributes change the provider reports `reconciling` and fetches the
 ///   bundle for the new context; await the context change before resolving
 ///   flags for it. Resolutions cannot wait (they are synchronous): until the
@@ -299,10 +301,22 @@ final class FeatureHubProvider
 
   Future<void>? _initializing;
 
-  /// The last context given, if FeatureHub cannot represent it: for a
-  /// provider that sends the context, the error every resolution gives until
-  /// a valid one is.
+  /// The last context given, if FeatureHub cannot represent it, or it is
+  /// another user's: for a provider that sends the context, the error every
+  /// resolution gives until a valid one is.
   fh.InvalidContextException? _invalidContext;
+
+  /// The user this provider is for, once a context has been given: with a
+  /// provider that sends the context, there is never another.
+  final _user = fh.ClientContext()..restrictToOneUser();
+
+  /// Throws an [fh.InvalidContextException] if FeatureHub cannot represent
+  /// [context], or it is another user's.
+  fh.MappedContext _mapped(EvaluationContext context) {
+    final mapped = fh.mapEvaluationContext(_contextMap(context));
+    _user.checkUser(mapped.userkey);
+    return mapped;
+  }
 
   /// How many invalid contexts have been given: a change (or initialization)
   /// that was in progress when one was does not report its end.
@@ -386,7 +400,7 @@ final class FeatureHubProvider
     fh.MappedContext? initialContext;
     if (!clientEvaluated) {
       try {
-        initialContext = fh.mapEvaluationContext(_contextMap(context));
+        initialContext = _mapped(context);
       } on fh.InvalidContextException catch (e) {
         _awaitingContext = _connection == null;
         _rejectContext(e);
@@ -585,7 +599,7 @@ final class FeatureHubProvider
 
     final fh.MappedContext mapped;
     try {
-      mapped = fh.mapEvaluationContext(_contextMap(newContext));
+      mapped = _mapped(newContext);
     } on fh.InvalidContextException catch (e) {
       // no request is made for it, and the connection keeps the last valid one
       _rejectContext(e);

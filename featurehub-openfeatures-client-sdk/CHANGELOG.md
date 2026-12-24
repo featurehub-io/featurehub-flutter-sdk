@@ -6,6 +6,10 @@
   (Flutter and browsers), supporting server- and client-evaluated API keys,
   context reconciliation, streaming (native `EventSource` in browsers),
   polling and passive refresh, with optional HTTP connect and request timeouts.
+- With a server-evaluated key a provider is for one user, and this is
+  enforced: another user's context is an error (`invalidContext`), and no flags
+  are served until the first user's is given again. Create a new provider for
+  another user.
 - A poll interval of 0 polls once; any other must be at least 5 seconds.
 - A `readTimeout` option for streaming connections (`dart:io` only).
 - Initialisation succeeds with readiness Stale only when the source has

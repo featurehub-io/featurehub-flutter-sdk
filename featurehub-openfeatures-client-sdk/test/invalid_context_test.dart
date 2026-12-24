@@ -14,7 +14,8 @@ final _invalid = EvaluationContext(
     'nested': {'a': 1},
   },
 );
-EvaluationContext _user(String user) => EvaluationContext(targetingKey: user);
+EvaluationContext _at(String shop) =>
+    EvaluationContext(attributes: {'shop': shop});
 
 void main() {
   late FeatureHubProvider provider;
@@ -58,7 +59,7 @@ void main() {
 
   Future<void> started({Duration? waitForReady}) async {
     create(waitForReady: waitForReady ?? const Duration(milliseconds: 100));
-    await provider.initialize(_user('ling'));
+    await provider.initialize(_at('pastry'));
     events.clear();
   }
 
@@ -68,12 +69,12 @@ void main() {
     await change(_invalid);
     expect(events, [ErrorCode.invalidContext]);
     await expectInvalid();
-    expect(transport.headers, ['userkey=ling']);
+    expect(transport.headers, ['shop=pastry']);
 
-    await change(_user('ling'));
+    await change(_at('pastry'));
     expect(events.last, ProviderEventType.contextChanged);
-    expect(who().value, 'ling');
-    expect(transport.headers, ['userkey=ling']);
+    expect(who().value, 'pastry');
+    expect(transport.headers, ['shop=pastry']);
   });
 
   for (final inTime in [true, false]) {
@@ -82,21 +83,21 @@ void main() {
       await started();
       final arrived = Completer<void>();
       transport.hold = arrived.future;
-      final orm = change(_user('orm'));
+      final chicken = change(_at('chicken'));
       await change(_invalid);
       expect(events, [ProviderEventType.reconciling, ErrorCode.invalidContext]);
       if (inTime) arrived.complete();
-      await orm;
+      await chicken;
       if (!inTime) arrived.complete();
       await pumpEventQueue();
       expect(events, hasLength(2));
       await expectInvalid();
 
-      // orm's features are held: nothing is fetched
-      await change(_user('orm'));
+      // chicken's features are held: nothing is fetched
+      await change(_at('chicken'));
       expect(events.last, ProviderEventType.contextChanged);
-      expect(who().value, 'orm');
-      expect(transport.headers, ['userkey=ling', 'userkey=orm']);
+      expect(who().value, 'chicken');
+      expect(transport.headers, ['shop=pastry', 'shop=chicken']);
     });
   }
 
@@ -105,7 +106,7 @@ void main() {
     await started();
     final arrived = Completer<void>();
     transport.hold = arrived.future;
-    await change(_user('orm'));
+    await change(_at('chicken'));
     await change(_invalid);
     events.clear();
     arrived.complete();
@@ -120,14 +121,14 @@ void main() {
     provider.repository!.notify(SSEResultState.failure, null);
     await pumpEventQueue();
     expect(events, [ErrorCode.invalidContext]);
-    await change(_user('ling'));
+    await change(_at('pastry'));
     expect(events.sublist(1), [
       ProviderEventType.contextChanged,
       ProviderEventType.stale,
     ]);
-    expect(who().value, 'ling');
+    expect(who().value, 'pastry');
     // once
-    await change(_user('ling'));
+    await change(_at('pastry'));
     expect(events.last, ProviderEventType.contextChanged);
   });
 
@@ -141,26 +142,26 @@ void main() {
       await change(_invalid);
       expect(connections, 0);
 
-      await change(_user('orm'));
+      await change(_at('chicken'));
       expect(events.sublist(2), [
         ProviderEventType.ready,
         ProviderEventType.contextChanged,
       ]);
-      expect(who().value, 'orm');
-      expect(transport.headers, ['userkey=orm']);
+      expect(who().value, 'chicken');
+      expect(transport.headers, ['shop=chicken']);
     });
 
     test('a rejection of the next valid one is fatal', () async {
       create(fail: true);
       await provider.initialize(_invalid);
-      await change(_user('orm'));
+      await change(_at('chicken'));
       expect(events, [ErrorCode.invalidContext, ErrorCode.providerFatal]);
     });
 
     test('through the OpenFeature API', () async {
       final api = OpenFeatureAPI.instance;
       addTearDown(api.shutdown);
-      await api.setEvaluationContextAndWait(_user('ling'));
+      await api.setEvaluationContextAndWait(_at('pastry'));
       create();
       await api.setProviderAndWait(provider);
       await expectLater(
@@ -171,8 +172,8 @@ void main() {
         api.getClient().getStringDetails('who', 'tofu').errorCode,
         ErrorCode.invalidContext,
       );
-      await api.setEvaluationContextAndWait(_user('orm'));
-      expect(api.getClient().getStringValue('who', 'tofu'), 'orm');
+      await api.setEvaluationContextAndWait(_at('chicken'));
+      expect(api.getClient().getStringValue('who', 'tofu'), 'chicken');
     });
   });
 
@@ -181,7 +182,7 @@ void main() {
         'not reported (features ${inTime ? 'in time' : 'late'})', () async {
       final arrived = Completer<void>();
       create(hold: arrived.future);
-      final initialized = provider.initialize(_user('orm'));
+      final initialized = provider.initialize(_at('chicken'));
       await pumpEventQueue();
       await change(_invalid);
       if (inTime) arrived.complete();
@@ -190,17 +191,17 @@ void main() {
       await pumpEventQueue();
       expect(events, [ErrorCode.invalidContext]);
       await expectInvalid();
-      await change(_user('orm'));
+      await change(_at('chicken'));
       expect(events.last, ProviderEventType.contextChanged);
-      expect(who().value, 'orm');
-      expect(transport.headers, ['userkey=orm']);
+      expect(who().value, 'chicken');
+      expect(transport.headers, ['shop=chicken']);
     });
   }
 
   test('a rejection before any features is fatal, though the context is '
       'invalid', () async {
     create(hold: Completer<void>().future);
-    final initialized = provider.initialize(_user('orm'));
+    final initialized = provider.initialize(_at('chicken'));
     await pumpEventQueue();
     await change(_invalid);
     provider.repository!.notify(SSEResultState.failure, null);
@@ -214,16 +215,18 @@ void main() {
     await started(waitForReady: wait);
     transport.hold = Completer<void>().future;
     final watch = Stopwatch()..start();
-    final first = change(_user('orm')).then((_) => watch.elapsedMilliseconds);
+    final first = change(_at('chicken')).then((_) => watch.elapsedMilliseconds);
     await Future<void>.delayed(const Duration(milliseconds: 300));
-    final second = change(_user('orm')).then((_) => watch.elapsedMilliseconds);
+    final second = change(
+      _at('chicken'),
+    ).then((_) => watch.elapsedMilliseconds);
     for (final ended in await Future.wait([first, second])) {
       expect(ended, inInclusiveRange(590, 850));
     }
     expect(transport.headers, hasLength(2));
 
     watch.reset();
-    await change(_user('orm'));
+    await change(_at('chicken'));
     expect(watch.elapsedMilliseconds, inInclusiveRange(590, 850));
     expect(transport.headers, hasLength(2));
   });

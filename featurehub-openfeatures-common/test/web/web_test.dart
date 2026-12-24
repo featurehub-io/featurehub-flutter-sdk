@@ -118,17 +118,17 @@ void main() {
 
     test('sends the context as a query parameter', () async {
       final repo = ClientFeatureRepository();
-      repo.clientContext.userKey('fred');
+      repo.clientContext.attr('shop', 'pastry');
       final listener = EventSourceRepositoryListener(host, 'a/b/c', repo);
 
       final request = await messages.next as Map;
       expect(request['path'], '/features/a/b/c');
-      expect(request['xfeaturehub'], 'userkey=fred');
+      expect(request['xfeaturehub'], 'shop=pastry');
 
       // a context change reconnects with the new context
-      repo.clientContext.userKey('mary').build();
+      repo.clientContext.attr('shop', 'chicken').build();
       final next = await messages.next as Map;
-      expect(next['xfeaturehub'], 'userkey=mary');
+      expect(next['xfeaturehub'], 'shop=chicken');
       listener.close();
     });
 

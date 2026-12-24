@@ -41,7 +41,7 @@ class FakeTransport implements fh.FeatureHubTransport {
   Future<void> close() async => closed = true;
 }
 
-/// The features used by the tests; `who` is the userkey from the context
+/// The features used by the tests; `who` is the shop from the context
 /// header, so server-side evaluation is visible.
 List<FeatureState> bundle([String? header]) => [
   FeatureState(
@@ -104,7 +104,7 @@ List<FeatureState> bundle([String? header]) => [
     key: 'who',
     version: 1,
     type: FeatureValueType.STRING,
-    value: RegExp(r'userkey=([^,]*)').firstMatch(header ?? '')?[1] ?? 'nobody',
+    value: RegExp(r'shop=([^,]*)').firstMatch(header ?? '')?[1] ?? 'nobody',
     // the strategy the server applied, if any
     v: header == null ? null : 'by-user',
   ),

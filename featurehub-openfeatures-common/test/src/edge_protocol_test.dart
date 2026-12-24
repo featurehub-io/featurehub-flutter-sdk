@@ -290,7 +290,7 @@ void main() {
     });
 
     test('a connection for a new context does not send it', () async {
-      repo.clientContext.userKey('ling');
+      repo.clientContext.attr('shop', 'pastry');
       final listener = EventSourceRepositoryListener(
         edge.host,
         'default/sirilak',
@@ -299,10 +299,10 @@ void main() {
       );
       await listener.init();
       await _until(() => edge.requests.isNotEmpty);
-      repo.clientContext.userKey('orm').build();
+      repo.clientContext.attr('shop', 'chicken').build();
       await _until(() => edge.requests.length >= 2);
 
-      expect(edge.requests.last.xFeatureHub, 'userkey=orm');
+      expect(edge.requests.last.xFeatureHub, 'shop=chicken');
       expect(edge.requests.last.lastEventId, isNull);
       listener.close();
     });

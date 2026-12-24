@@ -33,7 +33,9 @@ final _log = Logger('featurehub_openfeature_server');
 ///   requests for different users are independent.
 /// - **Server-evaluated API keys**: FeatureHub Edge evaluates the bundle for a
 ///   single context: **one user, one provider and one context**. Never use a
-///   provider for more than one user: on a server it is intended for
+///   provider for more than one user: the first resolution (or a context with
+///   a `targetingKey` at initialization) says who the user is, and one for
+///   another user returns its default with `INVALID_CONTEXT`. On a server it is intended for
 ///   single-user batch processes and the like, and a server handling many
 ///   users needs a client-evaluated key. A resolution with a different context
 ///   changes the provider's context: it, and every resolution after it, waits
@@ -694,6 +696,9 @@ class FeatureHubProvider
         readiness = await connection.startAndWait(
           waitForReady,
           context: initialContext,
+          // (often there is only a global context yet: the first resolution's
+          // then says who the user is)
+          userKnown: false,
         );
       } catch (e, s) {
         // a transport of the application's own (the built-in ones retry)
@@ -905,12 +910,26 @@ class FeatureHubProvider
       if (connection != null && _lateReady != null) {
         _refreshIfStale(connection).ignore();
       }
-      resolution = connection?.repository.readyness == Readyness.Failed
-          ? fatalResolution(defaultValue)
-          : notReadyResolution(defaultValue);
+      if (connection?.repository.readyness == Readyness.Failed) {
+        resolution = fatalResolution(defaultValue);
+      } else {
+        // even with no features yet, it says who the user is
+        if (connection != null && !clientEvaluated) {
+          try {
+            connection.repository.clientContext.checkUser(
+              mapEvaluationContext(context).userkey,
+            );
+          } on InvalidContextException catch (e) {
+            return _result(flagKey, invalidContextResolution(defaultValue, e));
+          }
+        }
+        resolution = notReadyResolution(defaultValue);
+      }
     } else {
       try {
         final mapped = mapEvaluationContext(context);
+        // (allows any user with features evaluated locally)
+        connection.repository.clientContext.checkUser(mapped.userkey);
         await _refreshIfStale(connection);
         final evaluation = clientEvaluated
             ? connection.repository.evaluate(

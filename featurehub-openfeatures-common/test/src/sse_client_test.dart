@@ -260,14 +260,14 @@ void main() {
     expect(streams, hasLength(1));
     expect(listener.headers, [null]);
 
-    rep.clientContext.userKey('fred').build();
+    rep.clientContext.attr('shop', 'pastry').build();
     await Future.delayed(Duration.zero);
     await Future.delayed(Duration.zero);
 
     expect(streams, hasLength(2));
     expect(streams.first.hasListener, false, reason: 'old connection dropped');
     expect(streams.last.hasListener, true);
-    expect(listener.headers.last, contains('fred'));
+    expect(listener.headers.last, contains('pastry'));
   });
 
   test('once closed, a context change or retry does not reconnect', () async {
@@ -279,7 +279,7 @@ void main() {
     expect(streams, hasLength(1));
 
     listener.close();
-    rep.clientContext.userKey('kornaphat').build();
+    rep.clientContext.attr('shop', 'kornaphat').build();
     listener.retry();
     await Future.delayed(const Duration(milliseconds: 20));
 
@@ -294,25 +294,25 @@ void main() {
     final rep = _MockRepository();
     final listener = _RecordingSseClient('', '', rep, streams);
     await listener.init();
-    rep.clientContext.userKey('ling').build();
+    rep.clientContext.attr('shop', 'pastry').build();
     await pumpEventQueue();
 
     List<String?> listened() => [
       for (var i = 0; i < streams.length; i++)
         if (streams[i].hasListener) listener.headers[i],
     ];
-    expect(listened(), ['userkey=ling']);
+    expect(listened(), ['shop=pastry']);
 
-    rep.clientContext.userKey('orm').build();
-    rep.clientContext.userKey('kwong').build();
+    rep.clientContext.attr('shop', 'chicken').build();
+    rep.clientContext.attr('shop', 'kwong').build();
     await pumpEventQueue();
-    expect(listened(), ['userkey=kwong']);
+    expect(listened(), ['shop=kwong']);
 
     listener
       ..retry()
       ..retry();
     await pumpEventQueue();
-    expect(listened(), ['userkey=kwong']);
+    expect(listened(), ['shop=kwong']);
 
     listener.close();
     await pumpEventQueue();
@@ -332,9 +332,9 @@ void main() {
     await listener.init();
 
     // the next context changes before the previous connection has opened
-    rep.clientContext.userKey('anne').build();
+    rep.clientContext.attr('shop', 'pastry').build();
     await Future.delayed(const Duration(milliseconds: 5));
-    rep.clientContext.userKey('bob').build();
+    rep.clientContext.attr('shop', 'chicken').build();
     await Future.delayed(const Duration(milliseconds: 100));
 
     final listened = [
@@ -342,7 +342,7 @@ void main() {
         if (streams[i].hasListener) listener.headers[i],
     ];
     expect(listened, hasLength(1));
-    expect(listened.single, contains('bob'));
+    expect(listened.single, contains('chicken'));
   });
 }
 

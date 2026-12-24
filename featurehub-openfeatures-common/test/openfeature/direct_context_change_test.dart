@@ -16,8 +16,7 @@ import 'package:test/test.dart';
 const _wait = Duration(seconds: 5);
 const _soon = Duration(milliseconds: 80);
 
-MappedContext _context(String user) =>
-    mapEvaluationContext({'targetingKey': user});
+MappedContext _context(String shop) => mapEvaluationContext({'shop': shop});
 
 void main() {
   late HttpServer server;
@@ -110,28 +109,28 @@ void main() {
         FeatureHubUpdateMode.activePolling,
         const Duration(milliseconds: 100),
       );
-      answer('ling', 503);
+      answer('pastry', 503);
       expect(
         await connection
-            .setContext(_context('ling'), const Duration(milliseconds: 250))
+            .setContext(_context('pastry'), const Duration(milliseconds: 250))
             .timeout(_wait),
         Readyness.Stale,
       );
-      expect(requests.where((r) => r == 'ling').length, greaterThan(1));
+      expect(requests.where((r) => r == 'pastry').length, greaterThan(1));
 
-      answers.remove('ling');
-      answer('ling');
+      answers.remove('pastry');
+      answer('pastry');
       await connection.repository.readynessStream
           .firstWhere((r) => r == Readyness.Ready)
           .timeout(_wait);
-      expect(connection.repository.getString('who'), 'ling');
+      expect(connection.repository.getString('who'), 'pastry');
     });
 
     test('finishes at once when closed while FeatureHub answers 503', () async {
       final connection = await connect(FeatureHubUpdateMode.activePolling);
-      answer('ling', 503);
+      answer('pastry', 503);
       final change = watch(
-        connection.setContext(_context('ling'), const Duration(minutes: 1)),
+        connection.setContext(_context('pastry'), const Duration(minutes: 1)),
       );
       await settle();
       expect(change.done(), false);
@@ -146,21 +145,25 @@ void main() {
         test('waits for the newest context when overtaken (${mode.name}'
             '${failed ? ', its own request having failed' : ''})', () async {
           final connection = await connect(mode);
-          if (failed) answer('ling', 503);
-          final ling = watch(connection.setContext(_context('ling'), _wait));
+          if (failed) answer('pastry', 503);
+          final pastry = watch(
+            connection.setContext(_context('pastry'), _wait),
+          );
           await settle();
-          expect(requests.last, 'ling');
-          expect(ling.done(), false);
+          expect(requests.last, 'pastry');
+          expect(pastry.done(), false);
 
-          final orm = watch(connection.setContext(_context('orm'), _wait));
-          if (!failed) answer('ling');
+          final chicken = watch(
+            connection.setContext(_context('chicken'), _wait),
+          );
+          if (!failed) answer('pastry');
           await settle();
-          expect([ling.done(), orm.done()], [false, false]);
+          expect([pastry.done(), chicken.done()], [false, false]);
 
-          answer('orm');
-          await Future.wait([ling.ended, orm.ended]).timeout(_wait);
+          answer('chicken');
+          await Future.wait([pastry.ended, chicken.ended]).timeout(_wait);
           expect(connection.repository.readyness, Readyness.Ready);
-          expect(connection.repository.getString('who'), 'orm');
+          expect(connection.repository.getString('who'), 'chicken');
         });
       }
     }
@@ -176,15 +179,15 @@ void main() {
       await connection.start(context: _context('kwong'));
       repository.notify(SSEResultState.features, const <Object>[]);
 
-      final ling = connection.setContext(_context('ling'), _wait);
-      final orm = connection.setContext(_context('orm'), _wait);
-      final overtaken = watch(ling);
+      final pastry = connection.setContext(_context('pastry'), _wait);
+      final chicken = connection.setContext(_context('chicken'), _wait);
+      final overtaken = watch(pastry);
       transport.changes.first.completeError(StateError('no pastry left'));
       await settle();
       expect(overtaken.done(), false);
       repository.notify(SSEResultState.features, const <Object>[]);
       transport.changes.last.complete();
-      expect(await Future.wait([ling, orm]), [
+      expect(await Future.wait([pastry, chicken]), [
         Readyness.Ready,
         Readyness.Ready,
       ]);
@@ -201,13 +204,13 @@ void main() {
       client = FeatureHubRestClient('http://127.0.0.1:${server.port}', [
         'env/key',
       ], repository);
-      repository.clientContext.userKey('kwong').build();
+      repository.clientContext.attr('shop', 'kwong').build();
       answer('kwong');
       await client.request();
     });
 
     Future<Object?> change(String user) {
-      repository.clientContext.userKey(user).build();
+      repository.clientContext.attr('shop', user).build();
       return client.request(force: true);
     }
 
@@ -215,7 +218,7 @@ void main() {
         'that come later are used', () async {
       directRequestLimit = const Duration(milliseconds: 100);
       await expectLater(
-        change('ling').timeout(_wait),
+        change('pastry').timeout(_wait),
         throwsA(
           isA<TimeoutException>().having(
             (e) => e.duration,
@@ -225,77 +228,77 @@ void main() {
         ),
       );
       expect(repository.getString('who'), 'kwong');
-      answer('ling');
+      answer('pastry');
       await settle();
-      expect(repository.getString('who'), 'ling');
+      expect(repository.getString('who'), 'pastry');
     });
 
     for (final failed in [false, true]) {
       test('waits for the newest context when overtaken'
           '${failed ? ', its own request failing' : ''}', () async {
-        final ling = change('ling');
-        final first = watch(ling);
+        final pastry = change('pastry');
+        final first = watch(pastry);
         await settle();
-        final orm = change('orm');
-        final second = watch(orm);
+        final chicken = change('chicken');
+        final second = watch(chicken);
         await settle();
-        answer('ling', failed ? 503 : 200);
+        answer('pastry', failed ? 503 : 200);
         await settle();
         expect([first.done(), second.done()], [false, false]);
-        answer('orm');
-        await Future.wait([ling, orm]).timeout(_wait);
-        expect(repository.getString('who'), 'orm');
-        expect(requests, ['kwong', 'ling', 'orm']);
+        answer('chicken');
+        await Future.wait([pastry, chicken]).timeout(_wait);
+        expect(repository.getString('who'), 'chicken');
+        expect(requests, ['kwong', 'pastry', 'chicken']);
       });
     }
 
     test(
       'makes no other request when the newest features came first',
       () async {
-        final ling = change('ling');
+        final pastry = change('pastry');
         await settle();
-        answer('orm');
-        await change('orm');
-        answer('ling');
-        await ling.timeout(_wait);
-        expect(repository.getString('who'), 'orm');
-        expect(requests, ['kwong', 'ling', 'orm']);
+        answer('chicken');
+        await change('chicken');
+        answer('pastry');
+        await pastry.timeout(_wait);
+        expect(repository.getString('who'), 'chicken');
+        expect(requests, ['kwong', 'pastry', 'chicken']);
       },
     );
 
     test('asks for the newest context itself if nothing else has', () async {
-      final ling = change('ling');
+      final pastry = change('pastry');
       await settle();
-      repository.clientContext.userKey('orm').build();
-      answer('ling');
-      answer('orm');
-      await ling.timeout(_wait);
-      expect(repository.getString('who'), 'orm');
+      repository.clientContext.attr('shop', 'chicken').build();
+      answer('pastry');
+      answer('chicken');
+      await pastry.timeout(_wait);
+      expect(repository.getString('who'), 'chicken');
     });
 
     test('readiness is Stale until the features arrive', () async {
       expect(repository.readyness, Readyness.Ready);
-      final ling = change('ling');
+      final pastry = change('pastry');
       expect(repository.readyness, Readyness.Stale);
       expect(repository.getString('who'), 'kwong');
-      answer('ling');
-      await ling;
+      answer('pastry');
+      await pastry;
       expect(repository.readyness, Readyness.Ready);
 
-      answer('orm', 503);
-      await expectLater(change('orm'), throwsA(anything));
+      answer('chicken', 503);
+      await expectLater(change('chicken'), throwsA(anything));
       expect(repository.readyness, Readyness.Stale);
       // the same context's refresh is not a change
-      await change('ling');
+      await change('pastry');
       expect(repository.readyness, Readyness.Ready);
-      final refresh = change('ling');
+      final refresh = change('pastry');
       expect(repository.readyness, Readyness.Ready);
       await refresh;
     });
 
     test('still throws when the request of the newest context fails', () async {
-      answer('ling', 503);
-      await expectLater(change('ling'), throwsA(anything));
+      answer('pastry', 503);
+      await expectLater(change('pastry'), throwsA(anything));
       expect(repository.getString('who'), 'kwong');
     });
   });

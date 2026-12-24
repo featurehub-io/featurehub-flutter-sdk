@@ -85,7 +85,7 @@ class _Server {
         final sent = jsonDecode(message as String) as Map;
         final context = sent['context'] as Map;
         contextHeader = sent['contextHeader'] as String?;
-        final userkey = (context['userkey'] as List?)?.single as String?;
+        final userkey = (context['shop'] as List?)?.single as String?;
         socket.add(
           jsonEncode({
             'event': 'features',
@@ -128,25 +128,23 @@ void main() {
     expect(connection.clientEvaluated, false, reason: 'the context is sent');
     expect(connection.sourceDescription, contains('transport'));
 
-    await connection.start(
-      context: mapEvaluationContext({'targetingKey': 'fred'}),
-    );
+    await connection.start(context: mapEvaluationContext({'shop': 'pastry'}));
     expect(
       await connection.waitForReady(const Duration(seconds: 5)),
       Readyness.Ready,
     );
-    expect(connection.repository.evaluate('who').value, 'fred');
+    expect(connection.repository.evaluate('who').value, 'pastry');
     expect(server.headers.single.value('authorization'), 'Bearer t');
 
     // a context change waits for the features for it
     expect(
       await connection.setContext(
-        mapEvaluationContext({'targetingKey': 'mary'}),
+        mapEvaluationContext({'shop': 'chicken'}),
         const Duration(seconds: 5),
       ),
       Readyness.Ready,
     );
-    expect(connection.repository.evaluate('who').value, 'mary');
+    expect(connection.repository.evaluate('who').value, 'chicken');
 
     // updates pushed by the server
     server.push({'event': 'feature', 'data': _Server.who('june', version: 2)});
@@ -155,8 +153,8 @@ void main() {
 
     // one for an earlier context is not
     server
-      ..contextHeader = 'userkey=fred'
-      ..push({'event': 'feature', 'data': _Server.who('fred', version: 3)});
+      ..contextHeader = 'shop=pastry'
+      ..push({'event': 'feature', 'data': _Server.who('pastry', version: 3)});
     await Future<void>.delayed(const Duration(milliseconds: 100));
     expect(connection.repository.evaluate('who').value, 'june');
 
