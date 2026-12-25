@@ -1,0 +1,485 @@
+// Regenerates typescript_golden.json from the TypeScript SDK
+// (featurehub-javascript-sdk/packages/core) AT COMMIT 5c4cee5 ("Version 2.0 of
+// SDK"), the release the fixture was first captured from. Later TypeScript SDKs
+// fix the bugs the fixture records in `typescript` fields, so they do not
+// reproduce it.
+//
+//   1. git archive 5c4cee5 packages/core | tar -x -C <dir>, and replace
+//      FEATUREHUB_JS_CORE below with <dir>/packages/core
+//   2. npm install semver@7 semver-compare@1 esbuild (anywhere: <deps>; later
+//      packages/core checkouts no longer carry semver-compare)
+//   3. NODE_PATH=<a packages/core checkout>/node_modules:<deps>/node_modules \
+//        esbuild generate.ts --bundle --platform=node --format=esm --outfile=generate.mjs
+//   4. TZ=UTC node generate.mjs typescript_golden.json
+//
+// Generates golden strategy-evaluation results from the TypeScript SDK, so the
+// SDKs can be checked against the real implementation.
+//
+// Deliberate differences, where rollout-strategies.yaml (2.0.0) says otherwise:
+// NUMBER attributes use strict numbers (js_conversions.strict_number) and their
+// INCLUDES / EXCLUDES / STARTS_WITH / ENDS_WITH / REGEX never match;
+// SEMANTIC_VERSION uses SemVer 2.0.0 precedence, "none" for NOT_EQUALS, and
+// node-semver ranges for INCLUDES / EXCLUDES (matchers.SEMANTIC_VERSION);
+// BOOLEAN accepts only a boolean or "true" / "false" in any case
+// (matchers.BOOLEAN); and a supplied list drops the elements that do not
+// convert, and needs EVERY element for NOT_EQUALS / EXCLUDES
+// (algorithm.attributes_match). Where TypeScript's result differs, a matcher
+// case records the specification's result as `result` and TypeScript's as
+// `typescript`, and a strategy scenario records the specification's
+// matched / value / strategyId and TypeScript's as `typescript`.
+import { writeFileSync } from "node:fs";
+import murmurhash from "murmurhash";
+import semver from "semver";
+import { Netmask } from "netmask";
+import {
+  ApplyFeature,
+  MatcherRegistry,
+  Murmur3PercentageCalculator,
+} from "FEATUREHUB_JS_CORE/src/strategy_matcher";
+import {
+  RolloutStrategyAttributeConditional as C,
+  RolloutStrategyFieldType as T,
+} from "FEATUREHUB_JS_CORE/src/models";
+
+const out: any = { murmur: [], percentage: [], matchers: [], apply: [] };
+
+// ---- murmur3 and percentages
+const strings = [
+  "", "a", "ab", "abc", "abcd", "abcde", "abcdefg", "abcdefgh", "abcdefghi",
+  "irina", "irinaone", "fred$NZ", "日本語", "émoji 😀", "user-12345feature-abcdef",
+];
+for (const s of strings) out.murmur.push({ key: s, hash: murmurhash.v3(s, 0) });
+const calc = new Murmur3PercentageCalculator();
+for (let i = 0; i < 200; i++) {
+  const key = `user${i}`;
+  out.percentage.push({ key, id: "fv1", value: calc.determineClientPercentage(key, "fv1") });
+}
+
+// ---- matchers
+const conds = Object.values(C);
+const reg = new MatcherRegistry();
+
+// rollout-strategies.yaml js_conversions.strict_number: a finite number, or a
+// string that is exactly an optional sign, digits and an optional fraction
+function strictNumber(v: any): number | undefined {
+  if (typeof v === "number") return Number.isFinite(v) ? v : undefined;
+  return typeof v === "string" && /^[+-]?[0-9]+(\.[0-9]+)?$/.test(v) ? Number(v) : undefined;
+}
+
+// matchers.NUMBER with strict numbers, compared as doubles: a supplied value
+// that is not a number never matches; values that are not numbers are ignored;
+// the string conditionals never match
+function strictNumberMatch(conditional: string, values: any[], supplied: any): boolean {
+  const n = strictNumber(supplied);
+  if (n === undefined) return false;
+  const nums = values.filter((v) => v != null && strictNumber(v) !== undefined).map((v) => strictNumber(v)!);
+  switch (conditional) {
+    case C.Equals: return nums.some((v) => v === n);
+    case C.NotEquals: return !nums.some((v) => v === n);
+    case C.Greater: return nums.some((v) => n > v);
+    case C.GreaterEquals: return nums.some((v) => n >= v);
+    case C.Less: return nums.some((v) => n < v);
+    case C.LessEquals: return nums.some((v) => n <= v);
+    case C.Includes: case C.Excludes: case C.Regex: case C.EndsWith: case C.StartsWith:
+      return false;
+  }
+  throw new Error(`unknown conditional ${conditional}`);
+}
+
+// matchers.SEMANTIC_VERSION: a version is SemVer 2.0.0, with an optional leading
+// "v" and a missing minor or patch read as 0; anything else is not a version
+const VERSION = /^v?(0|[1-9]\d*)(?:\.(0|[1-9]\d*)(?:\.(0|[1-9]\d*)(-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?(\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?)?)?$/;
+function version(v: any): semver.SemVer | undefined {
+  if (v == null) return undefined;
+  const m = VERSION.exec(String(v));
+  if (!m) return undefined;
+  return semver.parse(`${m[1]}.${m[2] ?? 0}.${m[3] ?? 0}${m[4] ?? ""}${m[5] ?? ""}`) ?? undefined;
+}
+// a range is node-semver 7's, with its default options
+function range(v: any): string | undefined {
+  if (v == null) return undefined;
+  const s = String(v);
+  return semver.validRange(s) === null ? undefined : s;
+}
+function semverMatch(conditional: string, values: any[], supplied: any): boolean {
+  const ver = version(supplied);
+  if (ver === undefined) return false;
+  const vers = values.map(version).filter((v) => v !== undefined) as semver.SemVer[];
+  const ranges = values.map(range).filter((v) => v !== undefined) as string[];
+  const cmp = (v: semver.SemVer) => semver.compare(ver, v);
+  switch (conditional) {
+    case C.Equals: return vers.some((v) => cmp(v) === 0);
+    case C.NotEquals: return !vers.some((v) => cmp(v) === 0);
+    case C.Greater: return vers.some((v) => cmp(v) > 0);
+    case C.GreaterEquals: return vers.some((v) => cmp(v) >= 0);
+    case C.Less: return vers.some((v) => cmp(v) < 0);
+    case C.LessEquals: return vers.some((v) => cmp(v) <= 0);
+    case C.Includes: return ranges.some((r) => semver.satisfies(ver, r));
+    case C.Excludes: return !ranges.some((r) => semver.satisfies(ver, r));
+    case C.Regex: case C.EndsWith: case C.StartsWith:
+      return false;
+  }
+  throw new Error(`unknown conditional ${conditional}`);
+}
+
+// matchers.BOOLEAN: a boolean, or "true" / "false" in any case; anything else
+// is not a boolean (a supplied one never matches, values are ignored)
+function strictBool(v: any): boolean | undefined {
+  if (typeof v === "boolean") return v;
+  if (typeof v !== "string") return undefined;
+  const l = v.toLowerCase();
+  return l === "true" ? true : l === "false" ? false : undefined;
+}
+function boolMatch(conditional: string, values: any[], supplied: any): boolean {
+  const b = strictBool(supplied);
+  const first = values.map(strictBool).find((v) => v !== undefined);
+  if (b === undefined || first === undefined) return false;
+  if (conditional === C.Equals) return b === first;
+  if (conditional === C.NotEquals) return b !== first;
+  return false;
+}
+
+// the specification's result, where it is not TypeScript's own
+function specMatch(type: string, conditional: string, values: any[], supplied: any): boolean | undefined {
+  if (type === T.Number) return strictNumberMatch(conditional, values, supplied);
+  if (type === T.SemanticVersion) return semverMatch(conditional, values, supplied);
+  if (type === T.Boolean) return boolMatch(conditional, values, supplied);
+  return undefined;
+}
+
+// matchers.iso_date_time: ISO-8601 in this form only, and a real date and time
+const ISO = /^(\d{4})-(\d{2})-(\d{2})(?:T(\d{2}):(\d{2})(?::(\d{2})(?:\.\d+)?)?(Z|[+-]\d{2}:?\d{2})?)?$/i;
+function isDateTime(v: any): boolean {
+  if (typeof v !== "string") return false;
+  const m = ISO.exec(v.trim());
+  if (!m) return false;
+  const [y, mo, d, h, mi, s] = [1, 2, 3, 4, 5, 6].map((i) => Number(m[i] ?? 0));
+  const t = new Date(Date.UTC(y, mo - 1, d, h, mi, s));
+  return t.getUTCFullYear() === y && t.getUTCMonth() === mo - 1 && t.getUTCDate() === d &&
+    t.getUTCHours() === h && t.getUTCMinutes() === mi && t.getUTCSeconds() === s;
+}
+
+// algorithm.attributes_match: does a supplied element convert to the type?
+// One that does not is dropped.
+function converts(type: string, v: any): boolean {
+  switch (type) {
+    case T.String: return true;
+    case T.Number: return strictNumber(v) !== undefined;
+    case T.SemanticVersion: return version(v) !== undefined;
+    case T.Boolean: return strictBool(v) !== undefined;
+    case T.Date: case T.Datetime: return isDateTime(v);
+    case T.IpAddress:
+      try { new Netmask(String(v)); return true; } catch (_) { return false; }
+  }
+  return false;
+}
+
+function matchers(type: string, valueSets: any[][], supplied: any[]) {
+  for (const conditional of conds) {
+    for (const values of valueSets) {
+      for (const s of supplied) {
+        const attr: any = { conditional, type, values, fieldName: "f" };
+        let result: any;
+        try {
+          result = reg.findMatcher(attr).match(s, attr);
+          if (result === undefined) result = "undefined";
+        } catch (_) {
+          result = "throw";
+        }
+        const spec = specMatch(type, conditional, values, s);
+        if (spec !== undefined && spec !== result) {
+          out.matchers.push({ type, conditional, values, supplied: s, result: spec, typescript: result });
+          continue;
+        }
+        out.matchers.push({ type, conditional, values, supplied: s, result });
+      }
+    }
+  }
+}
+
+matchers(T.String, [["a", "b"], ["abc"], ["^a.*", "z$"], ["1", "2"], [], ["b", "c"]],
+  ["a", "b", "c", "abc", "1", "2", "", "A", "za", "bca"]);
+matchers(T.Number, [[1, 2], ["1", "2.5"], [10], [1.5], ["abc"], [0], [-5, 100]],
+  [1, 2, "1", "2.5", "10", 10, "abc", "1.0", 1.5, "12abc", " 3", 0, -1, "-5", "100.0"]);
+matchers(T.SemanticVersion, [["1.2.3"], ["2.0"], ["1.10.0", "1.2.0"], ["x.y"], ["1.2"]],
+  ["1.2.3", "1.2.4", "2.0.0", "1.10.0", "1.9", "x.y", "1.2.3-beta", "", "1.2"]);
+matchers(T.Date, [["2019-01-01", "2019-02-01"], ["2020-06-15"]],
+  ["2019-02-01", "2019-01-15", "2020-06-15", "2020-06-15T10:00:00Z",
+   "2020-06-15T23:30:00+10:00", "bogus", "2018-12-31", "2019-01-01T00:00:00.000Z"]);
+matchers(T.Datetime, [["2019-01-01T01:01:01Z"], ["2021-05-05T10:00:00Z", "2022-01-01T00:00:00Z"]],
+  ["2019-01-01T01:01:01Z", "2019-01-01T01:01:01.123Z", "2021-05-05T10:00:00+02:00",
+   "2023-01-01T00:00:00Z", "bogus", "2021-05-05T08:00:00Z"]);
+matchers(T.Boolean, [["true"], [true], [false], ["false"], []],
+  ["true", "false", true, false, "x"]);
+matchers(T.IpAddress,
+  [["192.168.86.75"], ["10.0.0.0/24", "192.168.0.0/16"], ["10.0.0.0/8"],
+   ["172.16.0.0/255.240.0.0"], ["192.168.86.75", "10.7.4.8"]],
+  ["192.168.86.75", "10.0.0.5", "10.1.0.5", "172.20.1.1", "192.168.0.0/24",
+   "8.8.8.8", "010.0.0.1", "0x0a.0.0.1", "10.7.4.8", "172.32.0.1"]);
+
+// ---- apply
+const af = new ApplyFeature();
+
+// algorithm.attributes_match of the specification: TypeScript's percentage
+// handling, with the attributes matched by 2.0.0's rules. matchAttribute is
+// private in TypeScript, which only the type checker enforces.
+class SpecApplyFeature extends ApplyFeature {
+  matchAttribute(context: any, rsi: any): boolean {
+    for (const attr of rsi.attributes || []) {
+      let supplied = context.getAttr(attr.fieldName);
+      if (supplied === undefined ||
+        (Array.isArray(supplied) && supplied.length === 0 && attr.fieldName.toLowerCase() === "now")) {
+        if (attr.type === T.Date) supplied = [new Date().toISOString().substring(0, 10)];
+        else if (attr.type === T.Datetime) supplied = [new Date().toISOString()];
+      }
+      if (supplied === undefined) return false;
+      const elements = (Array.isArray(supplied) ? supplied : [supplied])
+        .filter((e: any) => e != null && converts(attr.type, e));
+      if (elements.length === 0) return false;
+      const values = attr.values ?? [];
+      const one = (e: any) => specMatch(attr.type, attr.conditional, values, e) ??
+        reg.findMatcher(attr).match(e, attr);
+      const negative = attr.conditional === C.NotEquals || attr.conditional === C.Excludes;
+      if (!(negative ? elements.every(one) : elements.some(one))) return false;
+    }
+    return true;
+  }
+}
+const specAf = new SpecApplyFeature();
+function ctx(attrs: Record<string, any>) {
+  return {
+    getAttr: (k: string, d?: any) => (k in attrs ? attrs[k] : d),
+    defaultPercentageKey: () =>
+      "session" in attrs ? attrs["session"]?.toString() : attrs["userkey"],
+  } as any;
+}
+function apply(name: string, strategies: any[], featureValueId: string, contexts: any[]) {
+  for (const c of contexts) {
+    const r = specAf.apply(strategies, "key", featureValueId, ctx(c));
+    let t: any;
+    try {
+      t = af.apply(strategies, "key", featureValueId, ctx(c));
+    } catch (_) {
+      t = "throw"; // an IPv6 or invalid address
+    }
+    const result: any = {
+      name, strategies, featureValueId, context: c,
+      matched: r.matched, value: r.value ?? null, strategyId: r.strategyId ?? null,
+    };
+    if (t === "throw") {
+      result.typescript = "throw";
+    } else if (r.matched !== t.matched || r.strategyId !== t.strategyId) {
+      result.typescript = { matched: t.matched, value: t.value ?? null, strategyId: t.strategyId ?? null };
+    }
+    out.apply.push(result);
+  }
+}
+
+const users = Array.from({ length: 100 }, (_, i) => ({ userkey: `user${i}` }));
+const sessions = Array.from({ length: 30 }, (_, i) => ({ userkey: `u${i}`, session: `s${i}` }));
+
+apply("percentage only", [
+  { id: "p1", percentage: 200000, value: "twenty", attributes: [] },
+  { id: "p2", percentage: 300000, value: "thirty", attributes: [] },
+], "fv-percent", [...users, ...sessions, {}, { country: ["nz"] }]);
+
+apply("percentage with attributes", [
+  { id: "pa1", percentage: 500000, value: "half-nz", attributes: [
+    { conditional: C.Equals, type: T.String, fieldName: "country", values: ["nz"] }] },
+  { id: "pa2", percentage: 250000, value: "quarter", attributes: [] },
+], "fv-pa", users.map((u, i) => ({ ...u, country: [i % 3 === 0 ? "nz" : "au"] })));
+
+apply("percentage attributes", [
+  { id: "pk1", percentage: 400000, percentageAttributes: ["country", "device"], value: 1, attributes: [] },
+  { id: "pk2", percentage: 400000, value: 2, attributes: [] },
+], "fv-pk", [
+  ...users.map((u, i) => ({ ...u, country: [`c${i % 7}`], device: i % 2 ? "mobile" : "desktop" })),
+  { userkey: "x", country: "" }, { userkey: "y" }, { country: ["a", "b"] }, { country: 0 },
+]);
+
+apply("attributes only", [
+  { id: "a1", value: true, attributes: [
+    { conditional: C.Equals, type: T.String, fieldName: "country", values: ["nz", "au"] },
+    { conditional: C.GreaterEquals, type: T.SemanticVersion, fieldName: "version", values: ["2.0.0"] }] },
+  { id: "a2", value: false, attributes: [
+    { conditional: C.Includes, type: T.String, fieldName: "platform", values: ["ios"] }] },
+  { id: "a3", value: null, attributes: [
+    { conditional: C.Equals, type: T.String, fieldName: "missing", values: [] }] },
+], "fv-attr", [
+  { country: ["nz"], version: ["2.1.0"] }, { country: ["nz"], version: ["1.9.0"] },
+  { country: ["us"], version: ["3.0.0"], platform: ["ios"] }, { platform: "android" },
+  { country: ["fr", "au"], version: "2.0.0" }, {}, { missing: [] }, { userkey: "only" },
+]);
+
+apply("number and ip", [
+  { id: "n1", value: "big", attributes: [
+    { conditional: C.Greater, type: T.Number, fieldName: "age", values: [40] }] },
+  { id: "ip1", value: "office", attributes: [
+    { conditional: C.Includes, type: T.IpAddress, fieldName: "ip", values: ["10.0.0.0/8"] }] },
+], "fv-n", [
+  { age: 41 }, { age: "39" }, { age: ["10", "50"] }, { ip: "10.2.3.4" }, { ip: "11.0.0.1", age: 1 },
+]);
+
+// ===========================================================================
+// Extended cases (appended, so the cases above keep their positions)
+// ===========================================================================
+
+// ---- percentages for other feature value ids (UUID-like and non-ASCII)
+for (const id of ["3f2a6c1e-8a4b-4c1e-9f0a-1b2c3d4e5f60", "ปาท่องโก๋"]) {
+  for (let i = 0; i < 100; i++) {
+    const key = `user${i}`;
+    out.percentage.push({ key, id, value: calc.determineClientPercentage(key, id) });
+  }
+}
+
+// ---- matchers: regular expressions (an invalid pattern throws in TypeScript)
+matchers(T.String,
+  [["\\d{3}"], ["^(nz|au)$"], ["a(?=b)"], ["[A-Z]"], ["\\bfoo\\b"], ["(?<=x)y"], ["("]],
+  ["123", "12", "nz", "au", "nzl", "ab", "ac", "Abc", "foo bar", "food", "xy", "y", "("]);
+
+// ---- matchers: string ordering beyond ASCII
+matchers(T.String, [["é"], ["Z", "a"]], ["e", "é", "f", "z", "Z", "ปาท่องโก๋"]);
+
+// ---- matchers: number formats
+matchers(T.Number, [[1000], ["1e3"], [-0.5], ["0x10"]],
+  ["1e3", "1000", 1000, "0x10", 16, "-.5", -0.5, "Infinity", "1,000"]);
+
+// ---- matchers: dates and date-times with offsets, and non-date values
+matchers(T.Date, [["2020-06-15"], ["2020-06-14", "2020-06-16"]],
+  ["2020-06-14T23:30:00-02:00", "2020-06-15T00:00:00.000+00:00", "2020-06-15T23:59:59.999Z",
+   "2020-06-16T09:00:00+10:00", 1592179200000, "15/06/2020"]);
+matchers(T.Datetime, [["2021-05-05T10:00:00Z"]],
+  ["2021-05-05T10:00:00.999Z", "2021-05-05T12:00:00+02:00", "2021-05-05T05:00:00-05:00",
+   "2021-05-05T10:00:01Z", "2021-05-05"]);
+
+// ---- matchers: semantic versions
+matchers(T.SemanticVersion, [["1.2.3"], ["1.2.3.4"], ["10.0.0"]],
+  ["1.2.3.4", "1.2.3.5", "01.2.3", "1.2.x", " 1.2.3", "9.9.9", "10.0", "v1.2.3"]);
+
+// ---- matchers: booleans
+matchers(T.Boolean, [["TRUE"], ["true", "false"], ["false", "true"]], ["TRUE", "true", 1, 0, ""]);
+
+// ---- matchers: IP addresses (IPv6 and an invalid block throw in TypeScript)
+matchers(T.IpAddress, [["10.0.0.0/8"], ["0.0.0.0/0"], ["10.0.0.1"], ["10.0.0.0/33"]],
+  ["167772161", "10.1", "10.0.1", "10.0.0.1", "::1", "2001:db8::1", "255.255.255.255", "10.0.0.256"]);
+
+// ---- apply: absent date attributes are compared with now
+apply("now", [
+  { id: "past", value: "after-2000", attributes: [
+    { conditional: C.Greater, type: T.Date, fieldName: "today", values: ["2000-01-01"] }] },
+], "fv-now", [{}, { today: "1999-12-31" }]);
+apply("now before", [
+  { id: "future", value: "before-2000", attributes: [
+    { conditional: C.Less, type: T.Date, fieldName: "today", values: ["2000-01-01"] }] },
+], "fv-now", [{}]);
+apply("now date-time", [
+  { id: "dt", value: "after-2000", attributes: [
+    { conditional: C.Greater, type: T.Datetime, fieldName: "now", values: ["2000-01-01T00:00:00Z"] }] },
+], "fv-now", [{}, { now: [] }, { now: ["1999-01-01T00:00:00Z"] }]);
+apply("absent non-date attribute", [
+  { id: "s", value: "string", attributes: [
+    { conditional: C.NotEquals, type: T.String, fieldName: "country", values: ["nz"] }] },
+], "fv-absent", [{}, { country: [] }, { country: "au" }]);
+
+// ---- apply: AND across attributes, ANY within a list
+apply("attribute lists", [
+  { id: "both", value: "both", attributes: [
+    { conditional: C.Equals, type: T.String, fieldName: "country", values: ["thailand"] },
+    { conditional: C.Includes, type: T.String, fieldName: "shop", values: ["omu"] }] },
+], "fv-lists", [
+  { country: ["nz", "thailand"], shop: ["omu&co", "kwong pastry"] },
+  { country: ["thailand"], shop: ["kwong pastry"] },
+  { country: "thailand", shop: "omu&co" },
+  { country: [], shop: ["omu&co"] },
+]);
+
+// ---- apply: an attribute strategy does not use up a percentage share
+apply("percentage with attributes does not stack", [
+  { id: "attr", percentage: 600000, value: "attr", attributes: [
+    { conditional: C.Equals, type: T.String, fieldName: "country", values: ["thailand"] }] },
+  { id: "rest", percentage: 500000, value: "rest", attributes: [] },
+], "3f2a6c1e-8a4b-4c1e-9f0a-1b2c3d4e5f60", users.slice(0, 40).map((u, i) => ({ ...u, country: i % 2 ? "thailand" : "nz" })));
+
+// ---- apply: session lists as the default percentage key
+apply("session list", [
+  { id: "half", percentage: 500000, value: "half", attributes: [] },
+], "fv-session", Array.from({ length: 20 }, (_, i) => ({ userkey: `u${i}`, session: [`s${i}`, "lingorm"] })));
+
+// ---- apply: a strategy with neither a percentage nor attributes
+// (TypeScript adds its undefined percentage to the share, which then never matches)
+apply("empty strategy first", [
+  { id: "empty", value: "never", attributes: [] },
+  { id: "all", percentage: 1000000, value: "everyone", attributes: [] },
+], "fv-empty", [{ userkey: "ling" }, { userkey: "orm" }, {}]);
+
+// ===========================================================================
+// rollout-strategies.yaml 2.0.0 cases (appended)
+// ===========================================================================
+
+// ---- matchers: STRING NOT_EQUALS with several values is "none" (and EXCLUDES)
+matchers(T.String, [["kwong", "orm"], ["ling", "kornaphat"]],
+  ["kwong", "orm", "ling", "kornaphat", "lingorm", "Kwong", "chago"]);
+
+// ---- matchers: REGEX is a search, not a whole-string match
+matchers(T.String, [["1"], ["^1$"], ["ling"], ["^ling"], ["orm$"]],
+  ["1", "10", "21", "ling", "lingling", "kwong ling", "orm", "ormkorn", "lingorm"]);
+
+// ---- matchers: decimals are compared as doubles
+matchers(T.Number, [[0.1], ["0.1"], [2.5], ["2.50"], [0.3]],
+  [0.1, "0.1", "0.10", "0.10000000000000001", 2.5, "2.5", "2.50", 0.3, 0.30000000000000004, "0.3"]);
+
+// ---- matchers: semantic versions, pre-releases and ranges
+matchers(T.SemanticVersion,
+  [["1.2.3"], ["1.2.3-beta.2"], ["^1.2.0"], ["~1.2"], [">=1.0.0 <2.0.0"], ["1.x || >=3.0.0"],
+   ["1.2.3 - 2.3.4"], ["1.2"], ["1.2.3", "2.0.0"], [">=1.2.3-beta.2"], ["not a range"]],
+  ["1.2.3", "1.3.0", "1.2.0", "1.2.3-beta.1", "1.2.3-beta.10", "1.2.3+build.5", "2.0.0",
+   "2.0.0-rc.1", "3.1.0", "0.9.9", "1.2", "v1.2.3", "1.2.3.4", "1.2.03"]);
+
+// ---- matchers: booleans are a boolean or "true" / "false" in any case
+matchers(T.Boolean, [[true], [false], ["TRUE"], ["False"], ["yes"], ["yes", true]],
+  ["TRUE", "False", "yes", "1", 1, 0, " true", "kwong", true, false]);
+
+// ---- apply: lists drop the elements that do not convert; NOT_EQUALS and
+// EXCLUDES need every element, the other conditionals any one
+function listApply(name: string, attr: any, contexts: any[][]) {
+  apply(name, [{ id: "list", value: "matched", attributes: [{ ...attr, fieldName: "f" }] }],
+    "fv-lists-2", contexts.map((f) => ({ f })));
+}
+listApply("lists STRING NOT_EQUALS", { conditional: C.NotEquals, type: T.String, values: ["kwong pastry"] },
+  [["omu&co", "kwong pastry"], ["omu&co", "chago"], ["kwong pastry"], []]);
+listApply("lists STRING EXCLUDES", { conditional: C.Excludes, type: T.String, values: ["kwong"] },
+  [["kwong pastry", "omu&co"], ["omu&co", "chago"], ["fwend"]]);
+listApply("lists STRING EQUALS", { conditional: C.Equals, type: T.String, values: ["kwong pastry"] },
+  [["omu&co", "kwong pastry"], ["omu&co", "chago"]]);
+listApply("lists NUMBER NOT_EQUALS", { conditional: C.NotEquals, type: T.Number, values: [5] },
+  [["abc", "5"], ["abc", "6"], ["abc"], ["5", "6"], ["6", "7"]]);
+listApply("lists NUMBER EQUALS", { conditional: C.Equals, type: T.Number, values: [5] },
+  [["abc", "5"], ["abc"]]);
+listApply("lists NUMBER EXCLUDES", { conditional: C.Excludes, type: T.Number, values: [5] },
+  [["6", "7"], ["5"]]);
+listApply("lists SEMANTIC_VERSION EXCLUDES", { conditional: C.Excludes, type: T.SemanticVersion, values: ["^1.0.0"] },
+  [["2.0.0", "1.5.0"], ["2.0.0", "x.y"], ["x.y"], ["2.0.0", "3.1.0"]]);
+listApply("lists BOOLEAN NOT_EQUALS", { conditional: C.NotEquals, type: T.Boolean, values: [true] },
+  [["false", "true"], ["false", "yes"], ["yes"], ["TRUE"]]);
+listApply("lists BOOLEAN EQUALS", { conditional: C.Equals, type: T.Boolean, values: [true] },
+  [["TRUE"], ["yes", "true"], ["yes"]]);
+listApply("lists BOOLEAN NOT_EQUALS no values", { conditional: C.NotEquals, type: T.Boolean, values: [] },
+  [["false"]]);
+listApply("lists DATE EQUALS", { conditional: C.Equals, type: T.Date, values: ["2020-06-15"] },
+  [["bogus"], ["bogus", "2020-06-15"]]);
+listApply("lists DATE NOT_EQUALS", { conditional: C.NotEquals, type: T.Date, values: ["2020-06-15"] },
+  [["bogus", "2020-06-16"], ["bogus"], ["2020-06-15", "2020-06-16"]]);
+listApply("lists IP_ADDRESS NOT_EQUALS", { conditional: C.NotEquals, type: T.IpAddress, values: ["10.0.0.0/8"] },
+  [["192.168.1.1", "10.1.2.3"], ["::1", "192.168.1.1"], ["::1"]]);
+listApply("lists IP_ADDRESS EXCLUDES", { conditional: C.Excludes, type: T.IpAddress, values: ["10.0.0.0/8"] },
+  [["192.168.1.1", "172.16.0.1"], ["10.0.0.1", "bogus"]]);
+
+// Cases are only ever appended: the scenarios before 2.0.0's list rules are
+// TypeScript's own results and none of them may change
+const LIST_SCENARIOS_FROM = out.apply.findIndex((a: any) => a.name.startsWith("lists "));
+for (const a of out.apply.slice(0, LIST_SCENARIOS_FROM)) {
+  if (a.typescript) throw new Error(`apply scenario ${a.name}: 2.0.0 differs from TypeScript`);
+}
+
+writeFileSync(process.argv[2], JSON.stringify(out));
+console.log(`murmur ${out.murmur.length}, percentage ${out.percentage.length}, matchers ${out.matchers.length}, apply ${out.apply.length}`);

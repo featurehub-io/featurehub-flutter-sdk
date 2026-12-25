@@ -1,4 +1,31 @@
 # Changelog
+* 1.5.0
+- closing while a request waits for its response headers, or a `requestTimeout`, aborts the request, so its connection is
+  not left open (with a supplied `client`, if it supports `AbortableRequest`)
+- a 200 response that is not `text/event-stream` (for example a proxy's or captive portal's HTML page) is a failed
+  connection, retried as a network error (status `0`), rather than a stream that opened; a 200 with no
+  `Content-Type` is still taken as the stream
+- every wait before a reconnection is at least 100ms, whatever the policy says, and a server's `retry:` field is
+  raised to at least 1 second
+- `EventSource.connect` takes an optional `resetAttemptsOn`, choosing the events that reset the count of failed
+  attempts (checked as the stream is read, before its end counts as the next failure); by default a connection
+  opening resets it, as before
+- the message of an `EventSourceSubscriptionException` has only the scheme and host of a URL in it, as the rest can hold a
+  password or a token
+- requires Dart SDK 3.12.2 or later, to match the FeatureHub OpenFeature packages
+- `EventSource.connect` takes an optional `connectTimeout` (for the client it creates when none is supplied;
+  `dart:io` only) and `requestTimeout` (how long each connection attempt waits for the server to respond). An attempt
+  that times out is a network error (status `0`), retried under the reconnect policy; the initial `connect` throws
+- `EventSource.connect` takes an optional `shortConnectionThreshold`: a connection that opens and ends sooner after
+  its request was sent, cleanly or not, is a failed attempt, and the reset its events earn (`resetAttemptsOn`) is
+  only made once that long has passed. `EventSourceReconnect` says whether the connection was short (`shortConnection`) and how many
+  in a row were (`consecutiveShortConnections`)
+- `EventSource.connect` takes an optional `readTimeout`: an open connection that receives nothing for that long is
+  dropped as a network error and retried under the reconnect policy
+- the backoff no longer overflows after about 1000 failed attempts in a row, which stopped the reconnections for good;
+  with no `maxDelay` the longest wait is 24 days
+- `EventSource.keepLastEventId`: set it to false to reconnect without a `Last-Event-ID`, for a listener that could not
+  use an event and needs everything sent again
 * 1.4.0
 - requires Dart SDK 3.10 or later; upgraded dependencies (http ^1.5.0, collection, http_parser, logging)
 - removed use of http's private `encodingForCharset`, which newer http versions no longer provide

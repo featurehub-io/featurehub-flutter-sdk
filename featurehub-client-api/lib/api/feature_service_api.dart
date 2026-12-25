@@ -15,9 +15,14 @@ class FeatureServiceApi {
   Future<List<FeatureEnvironmentCollection>> getFeatureStates(
       List<String> apiKey,
       {Options? options,
-      String? contextSha}) async {
+      String? contextSha,
+      int? sdkVersion,
+      String hostQuery = ''}) async {
     final response = await apiDelegate.getFeatureStates(apiKey,
-        options: options, contextSha: contextSha);
+        options: options,
+        contextSha: contextSha,
+        sdkVersion: sdkVersion,
+        hostQuery: hostQuery);
 
     if (![200, 236, 400].contains(response.statusCode)) {
       throw ApiException(500,
@@ -58,17 +63,15 @@ class FeatureServiceApi {
           'Invalid response code ${response.statusCode} returned from API');
     }
 
-    if (response.statusCode == 204) {
+    // 200 and 201: applied; 202: nothing changed (not generated: keep this if
+    // the client is regenerated, which treats every success as an error)
+    if (response.statusCode < 300) {
       return;
     }
 
     final __body = response.body;
-    if (response.statusCode >= 400) {
-      throw ApiException(response.statusCode,
-          __body == null ? null : await decodeBodyBytes(__body));
-    }
-
-    throw ApiException(500, 'Invalid response received for 204 based API');
+    throw ApiException(response.statusCode,
+        __body == null ? null : await decodeBodyBytes(__body));
   }
 
   ///
@@ -83,10 +86,28 @@ class FeatureServiceApiDelegate {
 
   // apiKey required: true nullable: false ext: {}
   // contextSha required: false nullable: false ext: {}
+  // sdkVersion and hostQuery are not generated: keep them if the client is
+  // regenerated. The host's own query string (hostQuery) comes first, as it
+  // is, then apiKey, contextSha and sdk_version, in that order, so equal requests have
+  // equal URLs for a cache in front of Edge.
   Future<ApiResponse> getFeatureStates(List<String> apiKey,
-      {Options? options, String? contextSha}) async {
+      {Options? options,
+      String? contextSha,
+      int? sdkVersion,
+      String hostQuery = ''}) async {
     // create path and map variables
-    final __path = '/features/';
+    // FeatureHub Edge polls at /features (as the other SDKs request), not
+    // /features/ as the generator emits from the API definition: keep this if
+    // the client is regenerated
+    //
+    // The API keys are encoded here as JavaScript's encodeURIComponent does
+    // (/ is %2F and * is itself; a ' is %27, as browsers send it): sent as query parameters, * would be %2A,
+    // which a cache in front of Edge keeps apart from the other SDKs' requests
+    final __query = [
+      if (hostQuery.isNotEmpty) hostQuery,
+      for (final key in apiKey) 'apiKey=${Uri.encodeComponent(key).replaceAll("'", '%27')}',
+    ].join('&');
+    final __path = __query.isEmpty ? '/features' : '/features?$__query';
 
     // query params
     final queryParams = <QueryParam>[];
@@ -97,17 +118,15 @@ class FeatureServiceApiDelegate {
       headerParams['Accept'] = 'application/json';
     }
 
-    queryParams.addAll(convertParametersForCollectionFormat(
-        (p) => LocalApiClient.parameterToString(p)!,
-        'multi',
-        'apiKey',
-        apiKey));
     if (contextSha != null) {
       queryParams.addAll(convertParametersForCollectionFormat(
           (p) => LocalApiClient.parameterToString(p)!,
           '',
           'contextSha',
           contextSha));
+    }
+    if (sdkVersion != null) {
+      queryParams.add(QueryParam('sdk_version', '$sdkVersion'));
     }
 
     final authNames = <String>[];

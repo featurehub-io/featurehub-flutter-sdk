@@ -9,6 +9,9 @@ import "package:logging/logging.dart";
 
 import "src/decoder.dart";
 import "src/event.dart";
+import "src/http/client_factory.dart"
+    if (dart.library.io) "src/http/client_factory_io.dart";
+import "src/limits.dart";
 import "src/reconnect.dart";
 
 export "src/event.dart";
@@ -73,6 +76,11 @@ class EventSourceSubscriptionException extends Event implements Exception {
 /// (a non-retryable status such as 4xx, or [ReconnectPolicy.maxAttempts]
 /// exhausted) the final error is added to the stream and [readyState] becomes
 /// [EventSourceReadyState.closed].
+///
+/// A 200 response that is not `text/event-stream` (for example an HTML page
+/// from a proxy or captive portal) is a failed connection, retried like a
+/// network error. Every wait before a reconnection is at least 100ms, and a
+/// server's `retry:` field is raised to at least 1 second.
 class EventSource extends Stream<Event> {
   // interface attributes
 
@@ -81,6 +89,37 @@ class EventSource extends Stream<Event> {
 
   /// How this event source reconnects.
   final ReconnectPolicy reconnectPolicy;
+
+  /// The longest each connection attempt waits for the server to respond
+  /// (its status and headers; the event stream then stays open). An attempt
+  /// that times out is a network error, retried according to
+  /// [reconnectPolicy]. Null waits indefinitely.
+  final Duration? requestTimeout;
+
+  /// Decides which events show that a connection works, and so reset the
+  /// count of consecutive failed attempts. Null resets it as soon as a
+  /// connection opens (a 200). Checked as each event is read, before the end
+  /// of the same stream is counted as the next failure, so a server that
+  /// accepts connections and drops them at once still backs off and uses up
+  /// [ReconnectPolicy.maxAttempts].
+  final bool Function(Event event)? resetAttemptsOn;
+
+  /// A connection that opens and ends sooner than this after its request
+  /// was sent, cleanly or not, is a failed attempt: a server or cache that
+  /// answers with a stream that is already closing must back off, however
+  /// well its events look. The reset of the failed attempts that an event
+  /// earns ([resetAttemptsOn], or the connection opening) is only made once
+  /// this long has passed since the request; if the connection ends first,
+  /// the reset is dropped. It is measured from the request, not from the
+  /// response, so a server or proxy that is slow to send the response
+  /// headers does not make a long connection look short. Null: no minimum,
+  /// an event resets the count at once.
+  final Duration? shortConnectionThreshold;
+
+  /// The longest an open connection may go without receiving anything (not
+  /// even a comment) before it is treated as dropped: a network error,
+  /// retried according to [reconnectPolicy]. Null waits indefinitely.
+  final Duration? readTimeout;
 
   EventSourceReadyState get readyState => _readyState;
 
@@ -116,6 +155,20 @@ class EventSource extends Stream<Event> {
   /// Consecutive reconnection attempts since the last successful connection.
   int _attempts = 0;
 
+  /// Running until [shortConnectionThreshold] after the current
+  /// connection's request was sent.
+  Timer? _shortTimer;
+
+  /// True once the current connection has opened (a 200 event stream).
+  bool _opened = false;
+
+  /// A reset of [_attempts] earned by the current connection, made once
+  /// [_shortTimer] has run out.
+  bool _resetDue = false;
+
+  /// Consecutive connections that ended before [shortConnectionThreshold].
+  int _shortConnections = 0;
+
   /// The reconnection time sent by the server in a `retry:` field, if any.
   Duration? _serverRetry;
 
@@ -128,18 +181,40 @@ class EventSource extends Stream<Event> {
   int _generation = 0;
 
   /// The last event ID received from the server (or supplied to [connect]),
-  /// sent as the `Last-Event-ID` header on reconnection. Empty if none.
-  String get lastEventId => _decoder.lastEventId;
+  /// sent as the `Last-Event-ID` header on reconnection. Empty if none, or
+  /// while [keepLastEventId] is false.
+  String get lastEventId => keepLastEventId ? _decoder.lastEventId : '';
+
+  /// False to send no `Last-Event-ID` on reconnection, whatever ids arrive,
+  /// until it is true again: for a listener that could not use an event, and
+  /// so needs the server to send everything again.
+  bool keepLastEventId = true;
 
   /// The number of consecutive reconnection attempts made since the last
   /// successful connection.
   int get reconnectAttempts => _attempts;
+
+  /// The number of consecutive connections that ended before
+  /// [shortConnectionThreshold]; reset when one lasts that long.
+  int get consecutiveShortConnections => _shortConnections;
 
   /// Create a new EventSource by connecting to the specified url.
   ///
   /// If the initial connection fails, an [EventSourceSubscriptionException] is
   /// thrown and no reconnection is attempted. Once connected, the event source
   /// reconnects according to [reconnectPolicy] (default: [ReconnectPolicy]`()`).
+  ///
+  /// [connectTimeout] limits how long establishing a connection may take. It
+  /// applies to the client created when [client] is not supplied, and only
+  /// on `dart:io` (other platforms control it themselves). [requestTimeout]
+  /// limits how long each connection attempt waits for the server to respond.
+  /// Both default to waiting indefinitely.
+  ///
+  /// [resetAttemptsOn] chooses the events that reset the count of failed
+  /// attempts (by default, opening a connection does), and
+  /// [shortConnectionThreshold] how long a connection must last before that
+  /// reset is made. [readTimeout] limits how long an open connection may go
+  /// without data.
   ///
   /// If you want to be able to listen to the state changes you need to provide your
   /// own readyStateController as broadcast controllers do not store state.
@@ -154,10 +229,15 @@ class EventSource extends Stream<Event> {
     StreamController<EventSourceReadyState>? readyStateController,
     bool? closeOnLastListener,
     ReconnectPolicy? reconnectPolicy,
+    Duration? connectTimeout,
+    Duration? requestTimeout,
+    bool Function(Event event)? resetAttemptsOn,
+    Duration? shortConnectionThreshold,
+    Duration? readTimeout,
   }) async {
     // parameter initialization
     final uri = url is Uri ? url : Uri.parse(url as String);
-    client = client ?? http.Client();
+    client = client ?? createHttpClient(connectTimeout: connectTimeout);
     lastEventId = lastEventId ?? "";
     body = body ?? "";
     method = method ?? "GET";
@@ -172,6 +252,10 @@ class EventSource extends Stream<Event> {
       closeOnLastListener,
       readyStateController,
       reconnectPolicy ?? const ReconnectPolicy(),
+      requestTimeout,
+      resetAttemptsOn,
+      shortConnectionThreshold,
+      readTimeout,
     );
     if (!es._openOnlyOnFirstListener) {
       await es._openOrThrow();
@@ -190,6 +274,10 @@ class EventSource extends Stream<Event> {
     bool? closeOnLastStreamClosing,
     StreamController<EventSourceReadyState>? _readyStateController,
     this.reconnectPolicy,
+    this.requestTimeout,
+    this.resetAttemptsOn,
+    this.shortConnectionThreshold,
+    this.readTimeout,
   ) : _openOnlyOnFirstListener = openOnlyOnFirstStream ?? false,
       _closeOnLastListener = closeOnLastStreamClosing ?? false,
       readyStateController =
@@ -279,11 +367,19 @@ class EventSource extends Stream<Event> {
     }
   }
 
+  /// Aborts the request whose response headers have not arrived yet.
+  Completer<void>? _abort;
+
   Future<void> _stop() async {
     _stopped = true;
     _generation++;
     _reconnectTimer?.cancel();
     _reconnectTimer = null;
+    _shortTimer?.cancel();
+    _shortTimer = null;
+    final abort = _abort;
+    _abort = null;
+    if (abort != null && !abort.isCompleted) abort.complete();
     final subscription = _subscription;
     _subscription = null;
     _setReadyState(EventSourceReadyState.closed);
@@ -300,11 +396,30 @@ class EventSource extends Stream<Event> {
     final generation = ++_generation;
     _setReadyState(EventSourceReadyState.connecting);
 
-    var request = http.Request(_method, url);
+    _opened = false;
+    _resetDue = false;
+    _shortTimer?.cancel();
+    _shortTimer = null;
+    final threshold = shortConnectionThreshold;
+    if (threshold != null) {
+      _shortTimer = Timer(threshold, () {
+        if (generation != _generation) return;
+        if (_opened) _shortConnections = 0;
+        if (_resetDue) _attempts = 0;
+        _resetDue = false;
+      });
+    }
+
+    final abort = _abort = Completer<void>();
+    var request = http.AbortableRequest(
+      _method,
+      url,
+      abortTrigger: abort.future,
+    );
     request.headers["Cache-Control"] = "no-cache";
     request.headers["Accept"] = "text/event-stream";
-    if (_decoder.lastEventId.isNotEmpty) {
-      request.headers["Last-Event-ID"] = _decoder.lastEventId;
+    if (lastEventId.isNotEmpty) {
+      request.headers["Last-Event-ID"] = lastEventId;
     }
     if (headers != null) {
       headers!.forEach((k, v) {
@@ -315,19 +430,22 @@ class EventSource extends Stream<Event> {
 
     final http.StreamedResponse response;
     try {
-      response = await client.send(request);
+      response = await _send(request, abort);
     } catch (e, s) {
       if (generation != _generation) return; // superseded, nothing to report
       throw EventSourceSubscriptionException.fromException(
         0,
-        e.toString(),
+        _describe(e),
         e,
         s,
       );
     }
 
+    if (identical(_abort, abort)) _abort = null;
+
     if (generation != _generation) {
-      // closed (or superseded) while we were connecting
+      // closed (or superseded) while we were connecting, with a client that
+      // cannot abort a request
       response.stream.listen(null).cancel();
       return;
     }
@@ -345,20 +463,65 @@ class EventSource extends Stream<Event> {
       throw EventSourceSubscriptionException(response.statusCode, body);
     }
 
-    _attempts = 0;
+    // a response with no content type is taken as the stream it is meant to
+    // be; one with another type is not
+    final contentType = response.headers.containsKey("content-type")
+        ? _contentTypeForHeaders(response.headers).mimeType
+        : "text/event-stream";
+    if (contentType != "text/event-stream") {
+      // e.g. an HTML page from a gateway, proxy or captive portal: not a
+      // stream that opened, but a failed connection, retried as a network
+      // error would be
+      response.stream.listen(null).cancel();
+      throw EventSourceSubscriptionException(
+        0,
+        "the response is $contentType, not text/event-stream",
+      );
+    }
+
+    final reset = resetAttemptsOn;
+    // a reset this connection has earned, made once it is old enough
+    void earnReset() {
+      if (_shortTimer?.isActive ?? false) {
+        _resetDue = true;
+      } else {
+        _attempts = 0;
+      }
+    }
+
+    _opened = true;
+    if (reset == null) earnReset();
     _setReadyState(EventSourceReadyState.open);
 
-    _subscription = response.stream
+    final timeout = readTimeout;
+    final Stream<List<int>> body = timeout == null
+        ? response.stream
+        : response.stream.timeout(
+            timeout,
+            onTimeout: (sink) {
+              sink.addError(
+                TimeoutException("No data within $timeout", timeout),
+              );
+              sink.close();
+            },
+          );
+
+    _subscription = body
         .transform(_decoder)
         .listen(
-          _streamController.add,
+          (event) {
+            // here, as the stream is read: the end of this stream is counted
+            // as the next failure only after its events
+            if (reset != null && reset(event)) earnReset();
+            _streamController.add(event);
+          },
           cancelOnError: true,
           onError: (Object e, StackTrace s) {
             if (generation == _generation) {
               _handleFailure(
                 EventSourceSubscriptionException.fromException(
                   0,
-                  e.toString(),
+                  _describe(e),
                   e,
                   s,
                 ),
@@ -373,11 +536,37 @@ class EventSource extends Stream<Event> {
         );
   }
 
+  Future<http.StreamedResponse> _send(
+    http.Request request,
+    Completer<void> abort,
+  ) {
+    final sent = client.send(request);
+    final timeout = requestTimeout;
+    if (timeout == null) return sent;
+    return sent.timeout(
+      timeout,
+      onTimeout: () {
+        // don't leave the connection open, nor leak it if the response arrives
+        // after all (from a client that cannot abort)
+        if (!abort.isCompleted) abort.complete();
+        sent.then((r) => r.stream.listen(null).cancel(), onError: (_) {});
+        throw TimeoutException("No response within $timeout", timeout);
+      },
+    );
+  }
+
   /// Called when a connection is lost ([error] is null if the server closed the
   /// stream) or a connection attempt fails. Schedules a reconnection or gives
   /// up, according to [reconnectPolicy].
   void _handleFailure(Object? error) {
     _subscription = null;
+    // a connection that opened but did not last: a failure whatever it sent
+    final short = _opened && (_shortTimer?.isActive ?? false);
+    _shortTimer?.cancel();
+    _shortTimer = null;
+    _opened = false;
+    _resetDue = false;
+    if (short) _shortConnections++;
     if (_stopped) return;
 
     final statusCode =
@@ -414,7 +603,9 @@ class EventSource extends Stream<Event> {
     } else {
       base = reconnectPolicy.delay;
     }
-    final delay = reconnectPolicy.delayFor(_attempts, base);
+    var delay = reconnectPolicy.delayFor(_attempts, base);
+    // whatever the policy says, never a tight reconnect loop
+    if (delay < minReconnectDelay) delay = minReconnectDelay;
 
     _setReadyState(EventSourceReadyState.connecting);
     _log.fine("reconnecting in $delay (attempt $_attempts)");
@@ -426,6 +617,8 @@ class EventSource extends Stream<Event> {
         statusCode: statusCode,
         error: error,
         id: lastEventId,
+        shortConnection: short,
+        consecutiveShortConnections: _shortConnections,
       ),
     );
 
@@ -442,7 +635,8 @@ class EventSource extends Stream<Event> {
   }
 
   void _updateRetryDelay(Duration retry) {
-    _serverRetry = retry;
+    // retry: 10 would otherwise reconnect every 10ms
+    _serverRetry = retry < minServerRetryDelay ? minServerRetryDelay : retry;
   }
 }
 
@@ -462,3 +656,14 @@ MediaType _contentTypeForHeaders(Map<String, String> headers) {
   if (contentType != null) return MediaType.parse(contentType);
   return MediaType("application", "octet-stream");
 }
+
+/// [error] as text, with only the scheme and host of any URL in it: the rest
+/// can have a password, a key or a token.
+String _describe(Object error) =>
+    (error is http.ClientException
+            ? 'ClientException: ${error.message}'
+            : '$error')
+        .replaceAllMapped(
+          RegExp(r'''([A-Za-z][A-Za-z0-9+.\-]*://)([^\s"'<>/?#]*)[^\s"'<>]*'''),
+          (m) => '${m[1]}${m[2]!.substring(m[2]!.lastIndexOf('@') + 1)}',
+        );
