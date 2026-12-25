@@ -435,7 +435,7 @@ class EventSource extends Stream<Event> {
       if (generation != _generation) return; // superseded, nothing to report
       throw EventSourceSubscriptionException.fromException(
         0,
-        e.toString(),
+        _describe(e),
         e,
         s,
       );
@@ -521,7 +521,7 @@ class EventSource extends Stream<Event> {
               _handleFailure(
                 EventSourceSubscriptionException.fromException(
                   0,
-                  e.toString(),
+                  _describe(e),
                   e,
                   s,
                 ),
@@ -656,3 +656,14 @@ MediaType _contentTypeForHeaders(Map<String, String> headers) {
   if (contentType != null) return MediaType.parse(contentType);
   return MediaType("application", "octet-stream");
 }
+
+/// [error] as text, with only the scheme and host of any URL in it: the rest
+/// can have a password, a key or a token.
+String _describe(Object error) =>
+    (error is http.ClientException
+            ? 'ClientException: ${error.message}'
+            : '$error')
+        .replaceAllMapped(
+          RegExp(r'''([A-Za-z][A-Za-z0-9+.\-]*://)([^\s"'<>/?#]*)[^\s"'<>]*'''),
+          (m) => '${m[1]}${m[2]!.substring(m[2]!.lastIndexOf('@') + 1)}',
+        );

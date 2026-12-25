@@ -111,6 +111,12 @@ const _placeholderEnvironmentId = '3ea0f571-c153-48bf-9543-df76c6f9ca50';
 abstract interface class FeatureStore {
   /// Loads any features this store holds into [target]'s repository, then
   /// keeps the store up to date with the repository's updates.
+  ///
+  /// Throws if it cannot attach, such as a [StateError] if it is still attached
+  /// to another repository, and then keeps nothing of [target]'s. The provider
+  /// only closes the stores that attached to it, so it does not close one that
+  /// threw, which may be another provider's. A store that may yet work (its
+  /// server is out of reach, say) does not throw.
   Future<void> attach(FeatureStoreTarget target);
 
   /// True if the store is attached and operational.

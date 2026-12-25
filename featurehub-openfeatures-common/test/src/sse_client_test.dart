@@ -72,8 +72,8 @@ void main() {
     expect(
       logged,
       containsAll([
-        startsWith('Connecting to http://localhost/features/<API key>?'),
-        startsWith('error no route to http://localhost/features/<API key>?'),
+        startsWith('Connecting to http://localhost/features/'),
+        startsWith('error no route to http://localhost/features/'),
       ]),
     );
     expect(logged.join(), isNot(contains('lingling')));

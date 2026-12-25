@@ -10,6 +10,8 @@
 - `EventSource.connect` takes an optional `resetAttemptsOn`, choosing the events that reset the count of failed
   attempts (checked as the stream is read, before its end counts as the next failure); by default a connection
   opening resets it, as before
+- the message of an `EventSourceSubscriptionException` has only the scheme and host of a URL in it, as the rest can hold a
+  password or a token
 - requires Dart SDK 3.12.2 or later, to match the FeatureHub OpenFeature packages
 - `EventSource.connect` takes an optional `connectTimeout` (for the client it creates when none is supplied;
   `dart:io` only) and `requestTimeout` (how long each connection attempt waits for the server to respond). An attempt

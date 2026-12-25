@@ -5,6 +5,7 @@ import 'package:dio/dio.dart';
 
 import 'edge_request.dart';
 import 'exact_uri.dart';
+import 'safe_text.dart';
 
 /// A change to a feature's value or lock, sent by [FeatureHubFeatureUpdater].
 class FeatureUpdate {
@@ -243,7 +244,10 @@ class FeatureHubFeatureUpdater {
         retryAfter: _retryAfter(response.headers.value('retry-after')),
       );
     } catch (e) {
-      return FeatureUpdateResult(FeatureUpdateOutcome.failed, error: e);
+      return FeatureUpdateResult(
+        FeatureUpdateOutcome.failed,
+        error: withSafeText(e),
+      );
     }
   }
 

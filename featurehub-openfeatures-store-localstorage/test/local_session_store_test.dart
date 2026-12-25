@@ -84,6 +84,30 @@ void main() {
       expect(repo.readyness, Readyness.NotReady);
     });
 
+    // conformance: store-nothing-valid
+    test('ignores a set with nothing valid in it', () async {
+      storage.items[_storageKey] = '{"a":{}}';
+      await store.attach(target());
+      expect(repo.readyness, Readyness.NotReady);
+    });
+
+    test('an empty set is a set', () async {
+      storage.items[_storageKey] = '{}';
+      await store.attach(target());
+      expect(repo.readyness, Readyness.Ready);
+    });
+
+    test('skips what is not valid beside features that are', () async {
+      storage.items[_storageKey] = jsonEncode({
+        'a': <String, Object?>{},
+        'b': null,
+        'c': _feature('c', 3, key: 'tofu', value: 'char-siu').toJson(),
+      });
+      await store.attach(target());
+      expect(repo.evaluate('tofu').value, 'char-siu');
+      expect(repo.featureStates, hasLength(1));
+    });
+
     test('keeps environments apart', () async {
       storage.items['$_host/features/other/env/key*x'] = jsonEncode({
         'a': _feature('a', 1).toJson(),
@@ -91,6 +115,25 @@ void main() {
       await store.attach(target());
       expect(repo.readyness, Readyness.NotReady);
     });
+  });
+
+  // conformance: store-refused-stays-open
+  test('refuses a second repository until it is closed', () async {
+    await store.attach(target());
+    final other = ClientFeatureRepository();
+    addTearDown(other.shutdown);
+    final second = FeatureStoreTarget(
+      repository: other,
+      host: _host,
+      apiKey: 'default/other/key*x',
+    );
+    await expectLater(store.attach(second), throwsStateError);
+    repo.notify(SSEResultState.features, [_feature('a', 1)]);
+    await _pump();
+    expect(stored().keys, ['a']);
+    await store.close();
+    await store.attach(second);
+    expect(store.connected, true);
   });
 
   group('updates', () {
@@ -117,6 +160,30 @@ void main() {
 
       expect(stored().keys, unorderedEquals(['a', 'b']));
       expect(stored()['a']['version'], 2);
+    });
+
+    // conformance: local-storage-no-lone-feature
+    test('nothing is stored until there is a full set', () async {
+      repo.notify(SSEResultState.feature, _feature('a', 1).toJson());
+      repo.notify(SSEResultState.deleteFeature, {'id': 'b', 'key': 'key-b'});
+      await _pump();
+      expect(storage.items, isEmpty);
+
+      repo.notify(SSEResultState.features, [
+        _feature('a', 1),
+        _feature('b', 1),
+      ]);
+      await _pump();
+      expect(stored().keys, unorderedEquals(['a', 'b']));
+    });
+
+    test('a single feature is added to a stored set', () async {
+      await store.close();
+      storage.items[_storageKey] = jsonEncode({'a': _feature('a', 1).toJson()});
+      await store.attach(target());
+      repo.notify(SSEResultState.feature, _feature('b', 1).toJson());
+      await _pump();
+      expect(stored().keys, unorderedEquals(['a', 'b']));
     });
 
     test('a deleted feature is removed', () async {
@@ -260,6 +327,67 @@ void main() {
         }
       },
     );
+
+    /// The colours stored for each of ling's plans.
+    Future<Object?> storedColour(String plan) async {
+      final next = ClientFeatureRepository();
+      final s = LocalSessionStore(storage: storage);
+      await s.attach(contextTarget(next, 'ling', plan: plan));
+      final colour = next.readyness == Readyness.NotReady
+          ? 'nothing stored'
+          : next.evaluate('colour').value;
+      await s.close();
+      next.shutdown();
+      return colour;
+    }
+
+    // conformance: local-storage-late-update
+    test('a set is not stored for the plan its user has changed to '
+        'since', () async {
+      await store.attach(contextTarget(repo, 'ling'));
+      startFor(repo, 'ling');
+      repo.notify(SSEResultState.features, [
+        _feature('a', 1, key: 'colour', value: 'chago'),
+      ]);
+      // before the store has been told
+      repo.contextChanging();
+      startFor(repo, 'ling', plan: 'premium');
+      await _pump();
+
+      expect(await storedColour('premium'), 'nothing stored');
+      expect(await storedColour('basic'), 'chago');
+
+      repo.notify(SSEResultState.features, [
+        _feature('a', 1, key: 'colour', value: 'fiona'),
+      ]);
+      await _pump();
+      expect(await storedColour('premium'), 'fiona');
+      expect(await storedColour('basic'), 'chago');
+    });
+
+    // conformance: local-storage-no-lone-feature
+    test('a single update before a new plan has its full set stores '
+        'nothing', () async {
+      await store.attach(contextTarget(repo, 'ling'));
+      startFor(repo, 'ling');
+      repo.notify(SSEResultState.features, [
+        _feature('a', 1, key: 'colour', value: 'chago'),
+        _feature('b', 1),
+      ]);
+      await _pump();
+
+      repo.contextChanging();
+      startFor(repo, 'ling', plan: 'premium');
+      repo
+        ..notify(
+          SSEResultState.feature,
+          _feature('a', 2, key: 'colour', value: 'fiona').toJson(),
+        )
+        ..notify(SSEResultState.deleteFeature, {'id': 'b', 'key': 'key-b'});
+      await _pump();
+      expect(await storedColour('premium'), 'nothing stored');
+      expect(await storedColour('basic'), 'chago');
+    });
   });
 
   test('a strategy type this SDK does not know does not lose the '

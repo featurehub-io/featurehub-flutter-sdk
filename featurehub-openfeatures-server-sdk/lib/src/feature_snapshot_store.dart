@@ -86,6 +86,11 @@ class FeatureSnapshotStore implements FeatureStore {
 
   @override
   Future<void> attach(FeatureStoreTarget target) async {
+    if (_subscription != null) {
+      throw StateError(
+        'FeatureSnapshotStore is attached to another repository',
+      );
+    }
     if (target.sendsContext ||
         (target.apiKey != null && !target.clientEvaluated)) {
       _log.severe(

@@ -14,6 +14,7 @@ import '../transport/featurehub_sse_transport.dart';
 import '../transport/featurehub_transport.dart';
 import '../transport/polling_limits.dart';
 import '../transport/polling_transport.dart';
+import '../transport/safe_text.dart';
 import '../transport/snapshot_transport.dart';
 import 'context_mapper.dart';
 
@@ -218,7 +219,7 @@ class FeatureHubConnection {
       : connectsToFeatureHub
       ? 'FeatureHub'
       : featuresUrl != null
-      ? 'The features server ($featuresUrl)'
+      ? 'The features server (${safeUrl(featuresUrl!)})'
       : 'The feature stores';
 
   /// Starts fetching features. With a server-evaluated key, [context] is the
@@ -229,7 +230,15 @@ class FeatureHubConnection {
   /// accepted after it ([AnotherUserException]): one with no user key is an
   /// anonymous user's. If [userKnown] is false, one with no user key is not
   /// anyone's yet, and the next context says who the user is.
-  Future<void> start({MappedContext? context, bool userKnown = true}) async {
+  ///
+  /// [storedContext] is the context that features a store has already loaded
+  /// are for, if the user's own context may have changed since. If it is not
+  /// [context], they are only the previous context's, as after [setContext].
+  Future<void> start({
+    MappedContext? context,
+    bool userKnown = true,
+    MappedContext? storedContext,
+  }) async {
     if (_started) return;
     if (context != null && (userKnown || context.userkey != null)) {
       repository.clientContext.checkUser(context.userkey);
@@ -241,9 +250,16 @@ class FeatureHubConnection {
         context != null &&
         _contextSet &&
         context.header != _contextHeader;
+    final stored =
+        !clientEvaluated &&
+        context != null &&
+        !_contextSet &&
+        storedContext != null &&
+        storedContext.header != context.header;
+    if (stored) _contextHeader = storedContext.header;
     // (otherwise features a store already gave count as this context's)
-    if (_contextSet) _noteHeld();
-    if (changed) {
+    if (_contextSet || stored) _noteHeld();
+    if (changed || stored) {
       _contextChangedAt = DateTime.now();
       repository.contextChanging();
     }
@@ -271,37 +287,87 @@ class FeatureHubConnection {
   /// at most [timeout] in all: a transport whose [start] waits for a server
   /// that never answers does not lengthen it. Returns the readiness at that
   /// point. Throws if the transport cannot start.
+  ///
+  /// With a poll interval of zero it ends as soon as the only request has
+  /// failed ([onlyRequestFailed]).
   Future<Readyness> startAndWait(
     Duration timeout, {
     MappedContext? context,
     bool userKnown = true,
+    MappedContext? storedContext,
   }) async {
     final watch = Stopwatch()..start();
-    final started = start(context: context, userKnown: userKnown);
+    final started = start(
+      context: context,
+      userKnown: userKnown,
+      storedContext: storedContext,
+    );
     var timedOut = false;
     await started.timeout(timeout, onTimeout: () => timedOut = true);
     if (timedOut) {
       // (the caller has gone: only the log can say it failed after all)
       started.catchError((Object e, StackTrace s) {
-        _log.warning('$sourceDescription did not start', e, s);
+        _log.warning('$sourceDescription did not start', safeError(e), s);
       }).ignore();
       return repository.readyness;
     }
     var left = timeout - watch.elapsed;
     if (left.isNegative) left = Duration.zero;
-    return contextChangePending ? _contextArrived(left) : waitForReady(left);
+    final arrived = contextChangePending
+        ? _contextArrived(left)
+        : waitForReady(left);
+    return _untilOnlyRequestFails(arrived);
   }
+
+  /// Waits for the features to have [arrived], or, if the poll interval is
+  /// zero, until their request has failed: nothing asks again.
+  Future<Readyness> _untilOnlyRequestFails(Future<Readyness> arrived) =>
+      switch (_transport) {
+        final PollingTransport polling when polling.interval == Duration.zero =>
+          Future.any([
+            arrived,
+            polling.idle.then((_) {
+              if (!onlyRequestFailed) return arrived;
+              _contextGivenUp = true;
+              return repository.readyness;
+            }),
+          ]),
+        _ => arrived,
+      };
+
+  bool _contextGivenUp = false;
+
+  /// True if the context change in progress ([contextChangePending]) has been
+  /// given up on, as its only request failed ([onlyRequestFailed]): the
+  /// features held are not to be used any more. Asking for the context again
+  /// does not change that until its features arrive.
+  bool get contextGivenUp => contextChangePending && _contextGivenUp;
 
   /// Waits until the repository has features (readiness [Readyness.Ready],
   /// or [Readyness.Stale] if the source stopped for good with them) or has
   /// failed, for at most [timeout]. Returns the readiness at that point.
+  ///
+  /// With passive polling it asks for the features again, at most once an
+  /// interval, for as long as it waits. It ends if this is closed meanwhile.
   Future<Readyness> waitForReady(Duration timeout) async {
     final current = repository.readyness;
     if (current != Readyness.NotReady) return current;
-    return repository.readynessStream
-        .firstWhere((r) => r != Readyness.NotReady)
-        .timeout(timeout, onTimeout: () => repository.readyness);
+    return _asking(
+      Rx.merge<Object>([
+            repository.readynessStream.where((r) => r != Readyness.NotReady),
+            _closed.future.asStream().map((_) => true),
+          ]).first
+          .then((_) => repository.readyness)
+          .timeout(timeout, onTimeout: () => repository.readyness),
+    );
   }
+
+  /// Waits for [features], asking for them again meanwhile (see
+  /// [PollingTransport.askingAgain]).
+  Future<T> _asking<T>(Future<T> features) => switch (_transport) {
+    final PollingTransport polling => polling.askingAgain(features),
+    _ => features,
+  };
 
   /// True once the connection has failed for good
   /// ([ClientFeatureRepository.connectionFailed]).
@@ -368,8 +434,10 @@ class FeatureHubConnection {
   /// [Readyness.Ready]. Called again for the context whose features are still
   /// awaited, it waits again (for at most [timeout]), and if their request
   /// has failed asks for them again, unless [askAgain] is false (for a caller
-  /// that is not the application asking: a flag being resolved). If the
-  /// context is changed again meanwhile, it waits for the newest context's
+  /// that is not the application asking: a flag being resolved). Meanwhile
+  /// passive polling asks again by itself, at most once an interval; with an
+  /// interval of zero nothing does, so it stops waiting once the request has
+  /// failed ([contextGivenUp]). If the context is changed again meanwhile, it waits for the newest context's
   /// features, still for at most its own [timeout]. It stops waiting if the
   /// source stops for good, or this is closed, meanwhile. Once the source has
   /// stopped for good ([ClientFeatureRepository.connectionFailed],
@@ -396,13 +464,15 @@ class FeatureHubConnection {
       final none = given && repository.readyness == Readyness.NotReady;
       if (!contextChangePending && !none) return repository.readyness;
       // still waiting for this context's features (or for any): wait again
+      if (!askAgain && onlyRequestFailed) return repository.readyness;
       final arrived = _contextArrived(timeout);
       return askAgain && _contextRequestFailed
           ? _askForContext(arrived)
-          : arrived;
+          : _untilOnlyRequestFails(arrived);
     }
     _contextHeader = header;
     _contextChangedAt = DateTime.now();
+    _contextGivenUp = false;
 
     repository.contextChanging();
     // readiness is not Ready now, so the next Ready is the new context's
@@ -429,7 +499,7 @@ class FeatureHubConnection {
       // an error once the wait is over is not this call's
       changed.ignore();
     }
-    return arrived;
+    return _untilOnlyRequestFails(arrived);
   }
 
   Future<void> _requestContext() {
@@ -451,21 +521,32 @@ class FeatureHubConnection {
 
   /// The readiness once the context's features arrive, the source stops for
   /// good or this is closed, or after [timeout].
-  Future<Readyness> _contextArrived(Duration timeout) =>
-      Rx.merge<Object>([
-            repository.readynessStream.where(
-              (r) => r == Readyness.Ready || r == Readyness.Failed,
-            ),
-            repository.connectionFailedStream.where((failed) => failed),
-            repository.environmentStaleStream.where((stale) => stale),
-            _closed.future.then((_) => true).asStream(),
-          ]).first
-          .then((_) => repository.readyness)
-          .timeout(timeout, onTimeout: () => repository.readyness);
+  Future<Readyness> _contextArrived(Duration timeout) => _asking(
+    Rx.merge<Object>([
+          repository.readynessStream.where(
+            (r) => r == Readyness.Ready || r == Readyness.Failed,
+          ),
+          repository.connectionFailedStream.where((failed) => failed),
+          repository.environmentStaleStream.where((stale) => stale),
+          _closed.future.then((_) => true).asStream(),
+        ]).first
+        .then((_) => repository.readyness)
+        .timeout(timeout, onTimeout: () => repository.readyness),
+  );
 
   /// Passive polling: fetches the features if they are older than
-  /// [pollInterval]. Does nothing in the other modes.
-  Future<void> refreshIfStale() => _transport.refreshIfStale();
+  /// [pollInterval]. Does nothing in the other modes. It no longer waits once
+  /// this is closed.
+  Future<void> refreshIfStale() =>
+      Future.any([_transport.refreshIfStale(), _closed.future]);
+
+  /// Whether the last request failed and nothing will ask again by itself, as
+  /// the poll interval is zero.
+  bool get onlyRequestFailed => switch (_transport) {
+    final PollingTransport polling =>
+      polling.interval == Duration.zero && polling.lastRequestFailed,
+    _ => false,
+  };
 
   Future<void> close() async {
     if (!_closed.isCompleted) _closed.complete();

@@ -985,7 +985,9 @@ void main() {
       expect(store.connected, false);
       expect(
         logged.map((r) => r.message),
-        contains('A FeatureHub store failed to attach'),
+        contains(
+          'RedisFeatureStore: Redis could not be read, and will be tried again',
+        ),
       );
       await provider.shutdownProvider();
       await sub.cancel();
@@ -1143,7 +1145,8 @@ void main() {
       redis,
       refreshInterval: const Duration(milliseconds: 10),
     );
-    await expectLater(timed.attach(target()), throwsStateError);
+    await timed.attach(target());
+    expect(timed.connected, false);
     expect(timed.connected, false);
     redis.failGet = false;
     external([_feature('ling', 1)]);
@@ -1161,7 +1164,8 @@ void main() {
     setUp(() async {
       redis.failGet = true;
       timed = RedisFeatureStore(redis);
-      await expectLater(timed.attach(target()), throwsStateError);
+      await timed.attach(target());
+      expect(timed.connected, false);
     });
     tearDown(() => timed.close());
 
@@ -1226,6 +1230,248 @@ void main() {
       expect(held(), {'ling': 1});
     },
   );
+
+  // conformance: urls-in-logs
+  test('an invalid Redis URL is refused without its password', () {
+    for (final url in [
+      'redis://chago:kwong-pastry@localhost:not-a-port',
+      'http://chago:kwong-pastry@localhost:6379',
+    ]) {
+      expect(
+        () => RedisFeatureStore.lazy(url),
+        throwsA(
+          isA<ArgumentError>().having(
+            (e) => '$e',
+            'text',
+            allOf(contains('redis://'), isNot(contains('kwong-pastry'))),
+          ),
+        ),
+      );
+    }
+  });
+
+  // conformance: redis-emptied-after-merge
+  group('once Redis is emptied after a merge', () {
+    Future<void> merged() async {
+      await store.attach(target());
+      repo.notify(SSEResultState.features, [
+        _feature('ling', 1),
+        _feature('orm', 1),
+      ]);
+      await _settle();
+      // another process deletes ling and adds tofu
+      external([_feature('orm', 1), _feature('tofu', 1)]);
+      repo.notify(SSEResultState.feature, _feature('orm', 2).toJson());
+      await _settle();
+      redis.data.clear();
+    }
+
+    test('what was written is written again', () async {
+      await merged();
+      repo.notify(SSEResultState.feature, _feature('orm', 3).toJson());
+      await _settle();
+      expect(storedVersions(), {'orm': 3, 'tofu': 1});
+      await store.refresh();
+      expect(held(), {'orm': 3, 'tofu': 1});
+    });
+
+    test('with what FeatureHub sent while it was being written', () async {
+      await store.attach(target());
+      repo.notify(SSEResultState.features, [
+        _feature('ling', 1),
+        _feature('orm', 1),
+        _feature('uni', 1),
+      ]);
+      await _settle();
+      external([
+        _feature('ling', 1),
+        _feature('orm', 1),
+        _feature('uni', 1),
+        _feature('tofu', 1),
+      ]);
+      redis.beforeExec = () {
+        redis.beforeExec = null;
+        redis.failSetAll = true;
+        repo
+          ..notify(SSEResultState.feature, _feature('fiona', 1).toJson())
+          ..notify(SSEResultState.deleteFeature, _feature('uni', 1).toJson());
+      };
+      repo.notify(SSEResultState.feature, _feature('orm', 2).toJson());
+      await _settle();
+      redis
+        ..failSetAll = false
+        ..data.clear();
+      repo.notify(SSEResultState.feature, _feature('orm', 3).toJson());
+      await _settle();
+      expect(storedVersions(), {'ling': 1, 'orm': 3, 'tofu': 1, 'fiona': 1});
+    });
+  });
+
+  // conformance: store-late-first-read
+  group('Redis first read after FeatureHub has sent its features', () {
+    for (final (name, change, expected)
+        in <(String, void Function(), Map<String, int>)>[
+          ('a refresh', () {}, {'ling': 2}),
+          (
+            'an update',
+            () => repo.notify(
+              SSEResultState.feature,
+              _feature('ling', 3).toJson(),
+            ),
+            {'ling': 3},
+          ),
+          (
+            'a new feature',
+            () => repo.notify(
+              SSEResultState.feature,
+              _feature('uni', 1).toJson(),
+            ),
+            {'ling': 2, 'uni': 1},
+          ),
+          (
+            'a full set',
+            () => repo.notify(SSEResultState.features, [_feature('ling', 4)]),
+            {'ling': 4},
+          ),
+          (
+            'a deletion',
+            () => repo.notify(
+              SSEResultState.deleteFeature,
+              _feature('never-there', 1).toJson(),
+            ),
+            {'ling': 2},
+          ),
+        ]) {
+      test('by $name removes what they leave out', () async {
+        external([_feature('ling', 1), _feature('chago', 1)]);
+        redis.failGet = true;
+        await store.attach(target());
+        repo.notify(SSEResultState.features, [_feature('ling', 2)]);
+        await _settle();
+        redis.failGet = false;
+        change();
+        await _settle();
+        if (name == 'a refresh') await store.refresh();
+        expect(storedVersions(), expected);
+        await store.refresh();
+        expect(held(), expected);
+      });
+    }
+
+    test('writes them if it is empty', () async {
+      redis.failGet = true;
+      await store.attach(target());
+      repo.notify(SSEResultState.features, [_feature('ling', 2)]);
+      await _settle();
+      redis.failGet = false;
+      await store.refresh();
+      expect(storedVersions(), {'ling': 2});
+    });
+  });
+
+  // conformance: store-refused-stays-open
+  test('a store given to a second provider goes on for the first', () async {
+    external([_feature('ling', 1)]);
+    FeatureHubProvider provider(String apiKey) => FeatureHubProvider(
+      host: 'http://edge.example.com',
+      apiKey: apiKey,
+      stores: [store],
+      transportFactory: (_) => _SilentTransport(),
+      waitForReady: const Duration(milliseconds: 50),
+      environment: const {},
+    );
+    final first = provider(_apiKey);
+    await first.initializeProvider(const EvaluationContext(attributes: {}));
+    for (final apiKey in ['default/other/key*x', 'default/other/key']) {
+      final second = provider(apiKey);
+      await expectLater(
+        second.initializeProvider(const EvaluationContext(attributes: {})),
+        throwsA(anything),
+      );
+      await second.shutdownProvider();
+      expect(store.connected, true, reason: apiKey);
+    }
+    external([_feature('ling', 2)]);
+    await store.refresh();
+    expect(first.repository!.featureStates.single.version, 2);
+    await first.shutdownProvider();
+    expect(store.connected, false);
+    expect(redis.closed, true);
+  });
+
+  // conformance: store-nothing-valid
+  for (final unreadable in ['not json', '{}', '[{}]', '[null]']) {
+    test('features that are $unreadable change nothing, and are loaded once '
+        'repaired', () async {
+      external([_feature('ling', 1)]);
+      await store.attach(target());
+      redis.set(_shaKey, featuresSha([_feature('ling', 2)]));
+      redis.set(_featuresKey, unreadable);
+      await store.refresh();
+      expect(held(), {'ling': 1});
+
+      // with the same SHA as when they could not be read
+      external([_feature('ling', 2)]);
+      await store.refresh();
+      expect(held(), {'ling': 2});
+    });
+
+    test('features that are $unreadable at the start are loaded once '
+        'repaired', () async {
+      redis.set(_shaKey, featuresSha([_feature('ling', 2)]));
+      redis.set(_featuresKey, unreadable);
+      await store.attach(target());
+      expect(repo.readyness, Readyness.NotReady);
+
+      external([_feature('ling', 2)]);
+      await store.refresh();
+      expect(held(), {'ling': 2});
+    });
+  }
+
+  test('features that Redis has lost are loaded once they are back, with the '
+      'same SHA', () async {
+    external([_feature('ling', 1)]);
+    final sha = redis.data[_shaKey];
+    redis.data.remove(_featuresKey);
+    await store.attach(target());
+    expect(repo.readyness, Readyness.NotReady);
+
+    external([_feature('ling', 1)]);
+    expect(redis.data[_shaKey], sha);
+    await store.refresh();
+    expect(held(), {'ling': 1});
+  });
+
+  test("a write keeps another process's features beside one that is not "
+      'valid', () async {
+    external([_feature('ling', 1)]);
+    await store.attach(target());
+    // another process adds orm, and a type this SDK does not know
+    redis.set(_shaKey, 'other');
+    redis.set(
+      _featuresKey,
+      jsonEncode([
+        _feature('ling', 1).toJson(),
+        _feature('orm', 1).toJson(),
+        {..._feature('uni', 1).toJson(), 'type': 'COLOUR'},
+      ]),
+    );
+    repo.notify(SSEResultState.feature, _feature('ling', 2).toJson());
+    await _settle();
+    await store.refresh();
+    expect(held(), {'ling': 2, 'orm': 1});
+  });
+
+  test('what is not valid beside features that are is skipped', () async {
+    redis.set(_shaKey, 'other');
+    redis.set(
+      _featuresKey,
+      jsonEncode([<String, Object?>{}, null, _feature('ling', 1).toJson()]),
+    );
+    await store.attach(target());
+    expect(held(), {'ling': 1});
+  });
 
   group('read-only', () {
     late int loads;
@@ -1339,7 +1585,7 @@ void main() {
       expect(held(), {'ling': 1});
 
       redis.set(_shaKey, featuresSha([_feature('ling', 2)]));
-      for (final unreadable in ['not json', '{}', 'null', '[1]']) {
+      for (final unreadable in ['not json', '{}', 'null', '[1]', '[{}]']) {
         redis.set(_featuresKey, unreadable);
         await store.refresh();
         expect(held(), {'ling': 1}, reason: unreadable);

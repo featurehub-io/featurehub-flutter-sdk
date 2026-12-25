@@ -46,6 +46,31 @@ void main() {
     expect(updates.map((u) => u.source).toSet(), {featureHubEdgeSource});
   });
 
+  test('an update has the context it was received for', () async {
+    void plan(String plan) {
+      mapEvaluationContext({
+        'targetingKey': 'ling',
+        'plan': plan,
+      }).applyTo(repo.clientContext);
+      repo.clientContext.build();
+    }
+
+    final basic = mapEvaluationContext({
+      'targetingKey': 'ling',
+      'plan': 'basic',
+    }).header;
+    repo.notify(SSEResultState.features, [_flag(1)]);
+    plan('basic');
+    repo
+      ..notify(SSEResultState.features, [_flag(1)])
+      ..notify(SSEResultState.feature, _flag(2))
+      ..notify(SSEResultState.deleteFeature, _flag(2));
+    // before anyone has been told
+    plan('premium');
+    await pump();
+    expect(updates.map((u) => u.contextHeader), [null, basic, basic, basic]);
+  });
+
   test('a given source is passed on', () async {
     repo.notify(SSEResultState.features, [_flag(1)], source: 'my-store');
     await pump();

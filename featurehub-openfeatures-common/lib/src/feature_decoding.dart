@@ -1,5 +1,10 @@
 import 'package:collection/collection.dart';
 import 'package:featurehub_client_api/api.dart';
+import 'package:logging/logging.dart';
+
+import 'transport/safe_text.dart';
+
+final _log = Logger('FeatureHub');
 
 /// A feature from its JSON, as [FeatureState.fromJson], except that a rollout
 /// strategy attribute this SDK cannot read (a type or conditional FeatureHub
@@ -22,11 +27,30 @@ FeatureState decodeFeatureState(Map<String, dynamic> json) {
     ..strategies = decoded;
 }
 
-/// [decodeFeatureState] for each feature in [json].
-List<FeatureState> decodeFeatureStates(List<dynamic> json) => [
-  for (final feature in json)
-    decodeFeatureState(Map<String, dynamic>.from(feature as Map)),
-];
+/// The features a store reads: [decodeFeatureState] for each in [json], leaving
+/// out (and logging) those that are not valid.
+///
+/// Throws a [FormatException] if there are entries, but not one is valid: that
+/// is an unreadable set, not an empty one.
+List<FeatureState> decodeFeatureStates(Iterable<dynamic> json) {
+  final features = <FeatureState>[];
+  for (final feature in json) {
+    try {
+      features.add(
+        decodeFeatureState(Map<String, dynamic>.from(feature as Map)),
+      );
+    } catch (_) {
+      // (its error can quote what it found)
+      _log.warning(
+        'featurehub: ignoring an invalid stored feature: ${safeFeature(feature)}',
+      );
+    }
+  }
+  if (features.isEmpty && json.isNotEmpty) {
+    throw const FormatException('No valid feature in the stored set');
+  }
+  return features;
+}
 
 /// True if [a] and [b] are the same, so one is no change from the other: the
 /// same version, value, `v`, lock, id, key, type and strategies.

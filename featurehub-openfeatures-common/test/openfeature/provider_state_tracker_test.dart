@@ -56,6 +56,22 @@ void main() {
     expect(repo.evaluate('kwong-pastry').value, 'mango');
   });
 
+  for (final (name, change) in <(String, void Function())>[
+    ('a stale environment', () => repo.markEnvironmentStale()),
+    ('a failure', () => repo.notify(SSEResultState.failure, null)),
+    ('a change', () => repo.notify(SSEResultState.features, <FeatureState>[])),
+  ]) {
+    // a provider initialized again does not wait for the earlier tracker
+    test('$name just before cancelling is not reported after it', () async {
+      final cancelled = track();
+      await _pump();
+      change();
+      cancelled.cancel();
+      await _pump();
+      expect(events, isEmpty);
+    });
+  }
+
   test('a failure after features is stale, and the features stay', () async {
     track();
     repo.notify(SSEResultState.failure, null);

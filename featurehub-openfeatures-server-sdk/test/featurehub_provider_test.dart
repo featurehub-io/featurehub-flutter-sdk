@@ -1648,6 +1648,8 @@ void main() {
         api.setProviderAndWait(p),
         throwsA(isA<ProviderException>()),
       );
+      // (initialization's last request may still be on its way)
+      await Future<void>.delayed(const Duration(milliseconds: 50));
       unavailable = false;
       await Future<void>.delayed(const Duration(milliseconds: 30));
       // reading a flag asks for the features

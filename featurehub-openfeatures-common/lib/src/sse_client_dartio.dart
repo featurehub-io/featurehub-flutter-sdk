@@ -7,6 +7,7 @@ import 'package:logging/logging.dart';
 
 import 'transport/api_keys.dart';
 import 'transport/edge_request.dart';
+import 'transport/safe_text.dart';
 import 'transport/exact_uri.dart';
 import 'transport/featurehub_transport.dart'
     show
@@ -171,9 +172,18 @@ class EventSourceRepositoryListener {
     if (_closed) return;
     final generation = _generation;
     final url = connectionUrl;
-    _log.fine('Connecting to ${withoutApiKey(url, _apiKey)}');
+    _log.fine('Connecting to ${safeUrl(url)}');
 
-    final eventStream = await connect(url);
+    final Stream<Event> eventStream;
+    try {
+      eventStream = await connect(url);
+    } catch (e) {
+      // not a failed connection, which is retried: a host that is not a URL
+      if (generation != _generation) return;
+      _log.severe('featurehub: unable to stream: ${safeError(e)}');
+      _repository.notify(SSEResultState.failure, null);
+      return;
+    }
     if (generation != _generation) {
       // dropped (by a newer context, a retry or close) while connecting:
       // the stream has not been listened to, so it has not opened
@@ -183,7 +193,11 @@ class EventSourceRepositoryListener {
 
     _subscription = eventStream.listen(
       (event) {
-        _log.fine('Event is ${event.event} value ${event.data}');
+        // (not its data: the features, or whatever a damaged answer has)
+        final detail = event is EventSourceReconnect
+            ? ' ${safeText(event.data)}'
+            : '';
+        _log.fine('Event is ${safeKey(event.event)}$detail');
 
         if (event is EventSourceReconnect) {
           if (event.consecutiveShortConnections ==
@@ -229,7 +243,7 @@ class EventSourceRepositoryListener {
         // the event source has stopped for good (a 4xx, a status the policy
         // does not retry, or no attempts left): nothing will reconnect, so
         // it is a permanent failure, not a lost connection
-        _log.fine('error ${withoutApiKey('$e', _apiKey)}');
+        _log.fine('error ${safeError(e)}');
         _repository.notify(SSEResultState.failure, null);
       },
       onDone: () {
