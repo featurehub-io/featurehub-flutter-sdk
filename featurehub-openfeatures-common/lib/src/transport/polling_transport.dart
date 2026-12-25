@@ -5,6 +5,7 @@ import 'package:logging/logging.dart';
 import '../repository.dart';
 import 'featurehub_transport.dart';
 import 'polling_limits.dart';
+import 'safe_text.dart';
 
 final _log = Logger('featurehub_polling');
 
@@ -52,10 +53,50 @@ abstract class PollingTransport implements FeatureHubTransport {
 
   bool _lastFailed = false;
 
+  /// How many are waiting for features (see [askingAgain]).
+  int _waiting = 0;
+  Timer? _again;
+
+  /// Waits for [features]. Meanwhile, with passive polling, a request that
+  /// failed is made again once [currentInterval] has passed: nothing else asks, as a
+  /// flag that is read may be what is waiting.
+  Future<T> askingAgain<T>(Future<T> features) {
+    _waiting++;
+    _askAgain();
+    return features.whenComplete(() {
+      if (--_waiting > 0) return;
+      _again?.cancel();
+      _again = null;
+    });
+  }
+
+  void _askAgain() {
+    final after = _retryAfter;
+    if (_waiting == 0 || after == null || _again != null) return;
+    if (active || _once || _closed || isDead) return;
+    final wait = after.difference(DateTime.now());
+    _again = Timer(wait.isNegative ? Duration.zero : wait, () async {
+      _again = null;
+      await _request();
+      _askAgain();
+    });
+  }
+
   /// True if the last request failed and no other is being made: a context
   /// whose request it was is only asked for again when the application asks
   /// (or by the next poll, if there is one).
-  bool get lastRequestFailed => _lastFailed && _inFlight == null;
+  bool get lastRequestFailed => _lastFailed && _wanted == 0;
+
+  /// How many requests are being made, or must be. A flag being read is not
+  /// counted unless it makes one: most of the time it does not need to.
+  int _wanted = 0;
+
+  /// Completes when no request is being made or waiting to be.
+  Future<void> get idle async {
+    while (_inFlight != null) {
+      await _inFlight;
+    }
+  }
 
   /// Throws an [ArgumentError] for a negative [interval], or one between zero
   /// and 5 seconds.
@@ -78,7 +119,7 @@ abstract class PollingTransport implements FeatureHubTransport {
   /// True once the source has stopped for good (rejected, or stale).
   bool get isDead;
 
-  /// The wait between active polls: [interval], or what the source asked
+  /// The wait between polls, or after a failed one: [interval], or what the source asked
   /// for instead (FeatureHub's pollInterval).
   Duration get currentInterval;
 
@@ -86,9 +127,11 @@ abstract class PollingTransport implements FeatureHubTransport {
   /// its turn) does instead, even if it failed.
   Future<void> _request({bool force = false, bool shared = false}) {
     final asked = requestsMade;
+    if (force) _wanted++;
     // one request at a time; a forced request waits for the current one
     final previous = _inFlight ?? Future<void>.value();
     final next = previous.then((_) async {
+      if (force) _wanted--;
       // closed: no more requests, whatever asks (a context change, a read)
       if (_closed) return;
       if (shared && requestsMade != asked) return;
@@ -99,14 +142,22 @@ abstract class PollingTransport implements FeatureHubTransport {
       // poll once: after the first request, only forced ones
       if (!force && _once && _requested) return;
       _requested = true;
+      _wanted++;
       try {
-        await fetch(force: force);
+        // (after a failure the features are wanted, however fresh those of
+        // the context before are)
+        await fetch(force: force || _lastFailed);
         _lastFailed = false;
         _retryAfter = null;
       } catch (e) {
-        _log.fine('Fetching features failed: $e');
+        _log.fine('Fetching features failed: ${safeError(e)}');
         _lastFailed = true;
-        if (!active && !_once) _retryAfter = DateTime.now().add(interval);
+        if (!active && !_once) {
+          _retryAfter = DateTime.now().add(currentInterval);
+          _askAgain();
+        }
+      } finally {
+        _wanted--;
       }
     });
     _inFlight = next;
@@ -148,6 +199,8 @@ abstract class PollingTransport implements FeatureHubTransport {
   @override
   Future<void> close() async {
     _closed = true;
+    _again?.cancel();
+    _again = null;
     _timer?.cancel();
     _timer = null;
   }

@@ -3,8 +3,11 @@ import 'dart:convert';
 import 'package:crypto/crypto.dart';
 import 'package:featurehub_client_api/api.dart';
 import 'package:featurehub_openfeatures_common/featurehub_openfeatures_common.dart';
+import 'package:logging/logging.dart';
 
 import 'yaml_flag_values.dart';
+
+final _log = Logger('featurehub_local_yaml');
 
 /// The source [LocalYamlFeatureStore] gives the features it loads (the same
 /// as the TypeScript SDK's).
@@ -71,7 +74,17 @@ class LocalYamlFeatureStore implements FeatureStore {
 
   /// Reads the file and gives its features to [repository], which is then
   /// ready.
+  ///
+  /// Once FeatureHub has sent its features the file is ignored, as its
+  /// features are only used until then.
   void load(ClientFeatureRepository repository, {String? environmentId}) {
+    if (repository.sourceAnswered) {
+      _log.warning(
+        'Ignoring the features in $path: FeatureHub has already sent its own. '
+        'Load the file before connecting.',
+      );
+      return;
+    }
     repository.notify(
       SSEResultState.features,
       features(environmentId: environmentId),

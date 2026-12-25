@@ -13,6 +13,7 @@ import 'exact_uri.dart';
 import 'featurehub_transport.dart';
 import 'polling_limits.dart';
 import 'polling_transport.dart';
+import 'safe_text.dart';
 
 final _log = Logger('FeatureHub');
 
@@ -376,7 +377,9 @@ class FeatureHubRestClient {
     return done;
   }
 
-  Future<void> _fetch() async {
+  Future<void> _fetch() => withSafeErrors(_get);
+
+  Future<void> _get() async {
     _requestsMade++;
 
     final sentHeader = xFeatureHubHeader;

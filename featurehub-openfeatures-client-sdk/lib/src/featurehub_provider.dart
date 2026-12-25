@@ -336,10 +336,14 @@ final class FeatureHubProvider
 
   /// How long to wait for the features for the context with [header]: asked
   /// for again, what is left of [waitForReady], so repeating a change does not
-  /// put off its timeout. Once that has passed, asking is a new try.
+  /// put off its timeout. Once that has passed, or the only request has failed
+  /// (a poll interval of 0), asking is a new try.
   Duration _waitFor(String? header) {
     final left = waitForReady - _asked.elapsed;
-    if (_asked.isRunning && header == _askedFor && left > Duration.zero) {
+    if (_asked.isRunning &&
+        header == _askedFor &&
+        left > Duration.zero &&
+        _connection?.onlyRequestFailed != true) {
       return left;
     }
     _askedFor = header;
@@ -440,6 +444,8 @@ final class FeatureHubProvider
     // stores first, so the features they hold are available straight away
     for (final store in stores) {
       if (_shutDown) break;
+      // (closed with the provider, also while it is still attaching)
+      _attached.add(store);
       try {
         await store.attach(
           fh.FeatureStoreTarget(
@@ -451,8 +457,11 @@ final class FeatureHubProvider
             contextHeader: initialContext?.header,
           ),
         );
+        // shut down meanwhile: it is closed again
+        if (_shutDown) _attached.add(store);
       } catch (e, s) {
-        _log.warning('A FeatureHub store failed to attach', e, s);
+        _attached.remove(store);
+        _log.warning('A FeatureHub store failed to attach', fh.safeError(e), s);
       }
     }
 
@@ -466,14 +475,20 @@ final class FeatureHubProvider
         readiness = await connection.startAndWait(
           _waitFor(startContext?.header),
           context: startContext,
+          storedContext: initialContext,
         );
       } catch (e, s) {
         // a transport of the application's own (the built-in ones retry)
         if (!_shutDown) {
-          _log.warning('${connection.sourceDescription} did not start', e, s);
+          _log.warning(
+            '${connection.sourceDescription} did not start',
+            fh.safeError(e),
+            s,
+          );
           _emit(
             ProviderEventType.error,
-            message: '${connection.sourceDescription} did not start: $e',
+            message:
+                '${connection.sourceDescription} did not start: ${fh.safeError(e)}',
             errorCode: ErrorCode.general,
           );
           await _abandon(connection);
@@ -501,6 +516,8 @@ final class FeatureHubProvider
           ProviderEventType.error,
           message: fatal
               ? _rejected(connection)
+              : connection.onlyRequestFailed
+              ? '${connection.sourceDescription} did not give its features, and is not asked again: the poll interval is 0.'
               : '${connection.sourceDescription} did not become ready within '
                     '$waitForReady.',
           errorCode: fatal ? ErrorCode.providerFatal : ErrorCode.general,
@@ -556,7 +573,11 @@ final class FeatureHubProvider
   /// features held are still used.
   void _refresh(fh.FeatureHubConnection connection) {
     Future.sync(connection.refreshIfStale).catchError((Object e, StackTrace s) {
-      _log.warning('${connection.sourceDescription} did not refresh', e, s);
+      _log.warning(
+        '${connection.sourceDescription} did not refresh',
+        fh.safeError(e),
+        s,
+      );
     }).ignore();
   }
 
@@ -579,7 +600,11 @@ final class FeatureHubProvider
     try {
       await connection.close();
     } catch (e, s) {
-      _log.warning('${connection.sourceDescription} failed to close', e, s);
+      _log.warning(
+        '${connection.sourceDescription} failed to close',
+        fh.safeError(e),
+        s,
+      );
     }
     await _closeStores();
   }
@@ -658,12 +683,18 @@ final class FeatureHubProvider
       ? 'FeatureHub rejected the API key, or the environment does not exist.'
       : '${connection.sourceDescription} rejected the request.';
 
+  /// The stores that attached to this provider: one that refused may be
+  /// another provider's, which goes on using it.
+  final _attached = <fh.FeatureStore>[];
+
   Future<void> _closeStores() async {
-    for (final store in stores) {
+    final attached = [..._attached];
+    _attached.clear();
+    for (final store in attached) {
       try {
         await store.close();
       } catch (e, s) {
-        _log.warning('A FeatureHub store failed to close', e, s);
+        _log.warning('A FeatureHub store failed to close', fh.safeError(e), s);
       }
     }
   }
@@ -752,8 +783,9 @@ final class FeatureHubProvider
         final changeStarted = connection.contextChangeStartedAt;
         if (connection.contextUnavailable) {
           resolution = fh.contextUnavailableResolution(defaultValue);
-        } else if (changeStarted != null &&
-            DateTime.now().difference(changeStarted) > waitForReady) {
+        } else if (connection.contextGivenUp ||
+            changeStarted != null &&
+                DateTime.now().difference(changeStarted) > waitForReady) {
           resolution = fh.contextPendingResolution(defaultValue);
         } else {
           // server-evaluated bundles are already evaluated for the context
@@ -776,7 +808,11 @@ final class FeatureHubProvider
       } on fh.InvalidContextException catch (e) {
         resolution = fh.invalidContextResolution(defaultValue, e);
       } catch (e, s) {
-        _log.warning("FeatureHub evaluation of '$flagKey' failed", e, s);
+        _log.warning(
+          "FeatureHub evaluation of '$flagKey' failed",
+          fh.safeError(e),
+          s,
+        );
         resolution = fh.generalErrorResolution(defaultValue, e);
       }
     }

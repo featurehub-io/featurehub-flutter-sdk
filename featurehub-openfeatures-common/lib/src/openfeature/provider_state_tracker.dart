@@ -123,10 +123,11 @@ class ProviderStateTracker {
     if (changed.isNotEmpty) onFlagsChanged(changed.toList());
   }
 
+  /// Stops tracking. Nothing is reported once this has been called, even if
+  /// it is not awaited.
   Future<void> cancel() async {
-    for (final s in _subscriptions) {
-      await s.cancel();
-    }
+    final cancelled = [for (final s in _subscriptions) s.cancel()];
     _subscriptions.clear();
+    await Future.wait(cancelled);
   }
 }

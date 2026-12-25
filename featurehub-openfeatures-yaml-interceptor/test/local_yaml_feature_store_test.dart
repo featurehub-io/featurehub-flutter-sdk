@@ -156,4 +156,84 @@ void main() {
       expect(store.connected, false);
     });
   });
+
+  // feature-store.yaml yaml.store.after_featurehub; conformance
+  // yaml-after-featurehub
+  group('loaded after FeatureHub has sent its features', () {
+    late ClientFeatureRepository repo;
+    late List<String> told;
+
+    setUp(() async {
+      File(yamlFile).writeAsStringSync(
+        'flagValues:\n  tofu: from the file\n  juad: from the file\n',
+      );
+      repo = ClientFeatureRepository();
+      addTearDown(repo.shutdown);
+      told = [];
+    });
+
+    FeatureState sent(String key) => FeatureState(
+      id: key,
+      key: key,
+      version: 3,
+      type: FeatureValueType.STRING,
+      value: 'from FeatureHub',
+    );
+
+    Future<void> follow() async {
+      await pumpEventQueue();
+      repo.rawFeatureUpdates.listen((_) => told.add('raw'));
+      repo.featuresChangedStream.listen((_) => told.add('changed'));
+      repo.newFeatureStateAvailableStream.listen((_) => told.add('new'));
+      repo.readynessStream.skip(1).listen((r) => told.add('$r'));
+      await pumpEventQueue();
+    }
+
+    Future<void> load({required bool attach}) async {
+      final store = LocalYamlFeatureStore(filename: yamlFile);
+      if (attach) {
+        await store.attach(FeatureStoreTarget(repository: repo));
+      } else {
+        store.load(repo);
+      }
+      await pumpEventQueue();
+    }
+
+    for (final attach in [true, false]) {
+      final how = attach ? 'attached' : 'loaded';
+      test('it is ignored when $how', () async {
+        repo.notify(SSEResultState.features, [sent('tofu'), sent('chago')]);
+        await follow();
+        await load(attach: attach);
+        expect(repo.getString('tofu'), 'from FeatureHub');
+        expect(repo.getString('chago'), 'from FeatureHub');
+        expect(repo.evaluate('juad').exists, false);
+        expect(told, isEmpty);
+      });
+
+      test("and while the user's new plan is awaited, when $how", () async {
+        repo.notify(SSEResultState.features, [sent('tofu')]);
+        repo.contextChanging();
+        await follow();
+        await load(attach: attach);
+        expect(repo.readyness, Readyness.Stale);
+        expect(repo.getString('tofu'), 'from FeatureHub');
+        expect(told, isEmpty);
+      });
+    }
+
+    test('it is used if FeatureHub has only failed', () async {
+      repo.notify(SSEResultState.failure, null);
+      await load(attach: true);
+      expect(repo.getString('tofu'), 'from the file');
+    });
+
+    test('and for another environment, once the features are shut '
+        'down', () async {
+      repo.notify(SSEResultState.features, [sent('tofu')]);
+      repo.shutdownFeatures();
+      await load(attach: true);
+      expect(repo.getString('tofu'), 'from the file');
+    });
+  });
 }

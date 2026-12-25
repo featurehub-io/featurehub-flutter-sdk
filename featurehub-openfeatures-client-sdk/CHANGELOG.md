@@ -20,6 +20,9 @@
 - Stores are told whether the features are evaluated for a context, and the
   context the provider starts with, so a store keeps each context's features
   apart.
+- If the context changes while the stores are attaching, the features they
+  loaded for the one before it are not resolved for the new one: the provider
+  waits for FeatureHub.
 - The default mode is `passivePolling` (reading a flag refreshes features
   older than `pollInterval`, 30 seconds by default), for a client- or a
   server-evaluated key alike.
@@ -79,3 +82,11 @@
   (the repository's `connectionFailed`) or a stale environment are. The
   provider initializes if the source stopped for good with its first features
   (READY, then STALE).
+- While waiting for features, passive polling asks again after a failed request.
+- Only the stores that attached to the provider are closed with it.
+- With a `pollInterval` of 0 nothing asks for the features again, so
+  initialization fails as soon as its request has, rather than after
+  `waitForReady`. A store can still make the provider ready.
+- With a `pollInterval` of 0, a context change also ends as soon as its request
+  fails: flags then give their defaults with `PROVIDER_NOT_READY`, not the earlier
+  context's values. Setting the context again asks again.

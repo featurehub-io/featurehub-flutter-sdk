@@ -12,3 +12,9 @@
   and a start loads only those of its own context.
 - A deleted feature is removed by its id, so a renamed one is too, and one made
   again with its key is kept.
+- An update is stored for the context it arrived for, even if the context has
+  changed by the time the store is told of it.
+- A single update is not stored until there is a full set to add it to.
+- A stored set with nothing valid in it is ignored; one with some valid features
+  loads those.
+- A store attached to one provider refuses another.

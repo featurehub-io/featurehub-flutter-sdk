@@ -96,3 +96,11 @@
   (the repository's `connectionFailed`) or a stale environment are. The
   provider initializes if the source stopped for good with its first features
   (READY, then STALE).
+- A resolution waiting for a changed context's features asks for them again after
+  a failed request (passive polling), and stops waiting when the provider shuts
+  down, or, with an interval of 0, once the request has failed.
+- Only the stores that attached to the provider are closed with it.
+- A `FeatureSnapshotStore` attached to one repository refuses another.
+- With a `pollInterval` of 0 nothing asks for the features again, so
+  initialization fails as soon as its request has, rather than after
+  `waitForReady`. A store can still make the provider ready.

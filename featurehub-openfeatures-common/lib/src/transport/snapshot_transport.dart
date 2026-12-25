@@ -10,6 +10,7 @@ import 'featurehub_transport.dart';
 import 'edge_request.dart';
 import 'exact_uri.dart';
 import 'polling_transport.dart';
+import 'safe_text.dart';
 
 final _log = Logger('featurehub_snapshot_client');
 
@@ -129,7 +130,10 @@ class FeatureSnapshotClient {
 
   /// Fetches the features, unless the previous response is still fresh (see
   /// [interval]) or [force] is true.
-  Future<void> request({bool force = false}) async {
+  Future<void> request({bool force = false}) =>
+      withSafeErrors(() => _request(force: force));
+
+  Future<void> _request({required bool force}) async {
     if (_dead) return;
     final started = DateTime.now();
     if (!force && started.isBefore(_nextRequest)) return;
@@ -182,14 +186,14 @@ class FeatureSnapshotClient {
     // do) is permanent
     if (status >= 400 && status < 500 && status != 429) {
       _log.warning(
-        'featurehub: $uri rejected the request ($status); no further '
+        'featurehub: ${safeUrl('$url')} rejected the request ($status); no further '
         'requests will be made.',
       );
       _dead = true;
       repository.notify(SSEResultState.failure, null);
       return;
     }
-    throw StateError('Fetching features from $uri gave $status');
+    throw StateError('Fetching features from ${safeUrl('$url')} gave $status');
   }
 }
 

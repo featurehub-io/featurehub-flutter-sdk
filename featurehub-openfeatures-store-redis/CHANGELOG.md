@@ -28,3 +28,13 @@
   and is initialized again still has its store.
 - Remembers removals that could not be written, so a removed feature does not
   come back when another process writes.
+- Features that cannot be read, or a set with nothing valid in it, change
+  nothing, and are loaded once repaired, even with the same SHA. What is not
+  valid beside features that are is skipped.
+- If Redis cannot be read when the store attaches, that is logged and tried again
+  (`attach` does not throw). The first read that succeeds then also removes the
+  stored features FeatureHub's full set leaves out.
+- What was last written, merged with other processes' changes, is what is written
+  again if Redis loses it.
+- A store attached to one provider refuses another.
+- An invalid Redis URL is not repeated in the error, as it can have a password.

@@ -5,6 +5,7 @@ import 'package:featurehub_client_api/api.dart';
 import 'package:featurehub_openfeatures_common/featurehub.dart';
 import 'package:logging/logging.dart';
 import 'package:rxdart/rxdart.dart';
+import 'transport/safe_text.dart';
 
 /// A repository's readiness.
 ///
@@ -273,6 +274,12 @@ class ClientFeatureRepository {
   /// [withoutOutdated]).
   bool get sourceSetReceived => _sourceSetReceived;
 
+  bool _sourceAnswered = false;
+
+  /// Whether FeatureHub (or a transport, and not a store) has sent a full set,
+  /// whatever the context.
+  bool get sourceAnswered => _sourceAnswered;
+
   /// A context change is in progress: the next full set is its features. Until
   /// it arrives a single feature or a delete changes nothing, as those held are
   /// the previous context's.
@@ -416,12 +423,17 @@ class ClientFeatureRepository {
     if (data is Map) {
       try {
         return decodeFeatureState(Map<String, dynamic>.from(data));
-      } catch (e) {
-        _log.warning('featurehub: ignoring an invalid feature ($e): $data');
+      } catch (_) {
+        // (its error can quote what it found)
+        _log.warning(
+          'featurehub: ignoring an invalid feature: ${safeFeature(data)}',
+        );
         return null;
       }
     }
-    _log.warning('featurehub: ignoring an invalid feature: $data');
+    _log.warning(
+      'featurehub: ignoring an invalid feature: ${safeFeature(data)}',
+    );
     return null;
   }
 
@@ -461,7 +473,7 @@ class ClientFeatureRepository {
     String source = featureHubEdgeSource,
     bool replace = false,
   }) {
-    _log.fine('Data from $source is $state -> $data');
+    _log.fine('Data from $source is $state -> ${safeData(data)}');
     if (state != null) {
       switch (state) {
         case SSEResultState.ack:
@@ -492,9 +504,15 @@ class ClientFeatureRepository {
           // would empty the repository
           final features = _fullSet(data);
           if (features == null) break;
-          _raw(FeaturesReceived(List.unmodifiable(features), source));
+          _raw(
+            FeaturesReceived(
+              List.unmodifiable(features),
+              source,
+              contextHeader: clientContext.generateHeader(),
+            ),
+          );
           final fromSource = source == featureHubEdgeSource;
-          if (fromSource) _sourceSetReceived = true;
+          if (fromSource) _sourceSetReceived = _sourceAnswered = true;
           final current = fromSource || replace
               ? features
               : _notOutdated(features);
@@ -545,7 +563,13 @@ class ClientFeatureRepository {
         case SSEResultState.feature:
           final received = _featureState(data);
           if (received == null) break;
-          _raw(FeatureReceived(received, source));
+          _raw(
+            FeatureReceived(
+              received,
+              source,
+              contextHeader: clientContext.generateHeader(),
+            ),
+          );
           if (_contextChanging) break;
           final feature = source == featureHubEdgeSource
               ? received
@@ -565,7 +589,14 @@ class ClientFeatureRepository {
           final feature = _deletedFeature(data);
           if (feature == null) break;
           if (_contextChanging) {
-            _raw(FeatureDeleted(feature.key, feature.id, source));
+            _raw(
+              FeatureDeleted(
+                feature.key,
+                feature.id,
+                source,
+                contextHeader: clientContext.generateHeader(),
+              ),
+            );
             break;
           }
           // an update held back for it must not bring it back on release
@@ -575,7 +606,14 @@ class ClientFeatureRepository {
           if (!_catchReleaseStates.values.any((f) => f.key == feature.key)) {
             _caughtFullSetKeys?.remove(feature.key);
           }
-          _raw(FeatureDeleted(feature.key, feature.id, source));
+          _raw(
+            FeatureDeleted(
+              feature.key,
+              feature.id,
+              source,
+              contextHeader: clientContext.generateHeader(),
+            ),
+          );
           break;
         case SSEResultState.config:
         case SSEResultState.error:
@@ -593,7 +631,9 @@ class ClientFeatureRepository {
       final id = data['id'];
       return (key: data['key'] as String, id: _idOf(id));
     }
-    _log.warning('featurehub: ignoring an invalid feature deletion: $data');
+    _log.warning(
+      'featurehub: ignoring an invalid feature deletion: ${safeFeature(data)}',
+    );
     return null;
   }
 
@@ -1024,7 +1064,7 @@ class ClientFeatureRepository {
     // and nothing caught from this one is released into it
     _hasReceivedInitialState = false;
     _initialStateResolved = false;
-    _sourceSetReceived = false;
+    _sourceSetReceived = _sourceAnswered = false;
     _contextChanging = false;
     _discardCaught();
     if (_readynessState == Readyness.Ready) _setReadyness(Readyness.Stale);

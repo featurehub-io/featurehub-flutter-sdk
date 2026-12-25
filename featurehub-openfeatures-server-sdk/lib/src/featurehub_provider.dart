@@ -672,6 +672,8 @@ class FeatureHubProvider
       // stores first, so the features they hold are available straight away
       for (final store in stores) {
         if (_shutDown) break;
+        // (closed with the provider, also while it is still attaching)
+        _attached.add(store);
         try {
           await store.attach(
             FeatureStoreTarget(
@@ -684,8 +686,11 @@ class FeatureHubProvider
               readOnly: readOnly,
             ),
           );
+          // shut down meanwhile: it is closed again
+          if (_shutDown) _attached.add(store);
         } catch (e, s) {
-          _log.warning('A FeatureHub store failed to attach', e, s);
+          _attached.remove(store);
+          _log.warning('A FeatureHub store failed to attach', safeError(e), s);
         }
       }
     }
@@ -703,8 +708,13 @@ class FeatureHubProvider
       } catch (e, s) {
         // a transport of the application's own (the built-in ones retry)
         if (!_shutDown) {
-          _log.warning('${connection.sourceDescription} did not start', e, s);
-          final message = '${connection.sourceDescription} did not start: $e';
+          _log.warning(
+            '${connection.sourceDescription} did not start',
+            safeError(e),
+            s,
+          );
+          final message =
+              '${connection.sourceDescription} did not start: ${safeError(e)}';
           _emit(
             ProviderLifecycleEventType.PROVIDER_ERROR,
             message,
@@ -730,6 +740,8 @@ class FeatureHubProvider
       final fatal = readiness == Readyness.Failed;
       final message = fatal
           ? _rejected(connection)
+          : connection.onlyRequestFailed
+          ? '${connection.sourceDescription} did not give its features, and is not asked again: the poll interval is 0.'
           : '${connection.sourceDescription} did not become ready within '
                 '$waitForReady.';
       _emit(
@@ -796,7 +808,11 @@ class FeatureHubProvider
     try {
       await connection.close();
     } catch (e, s) {
-      _log.warning('${connection.sourceDescription} failed to close', e, s);
+      _log.warning(
+        '${connection.sourceDescription} failed to close',
+        safeError(e),
+        s,
+      );
     }
     await _closeStores();
   }
@@ -833,12 +849,18 @@ class FeatureHubProvider
       ? 'FeatureHub rejected the API key, or the environment does not exist.'
       : '${connection.sourceDescription} rejected the request.';
 
+  /// The stores that attached to this provider: one that refused may be
+  /// another provider's, which goes on using it.
+  final _attached = <FeatureStore>[];
+
   Future<void> _closeStores() async {
-    for (final store in stores) {
+    final attached = [..._attached];
+    _attached.clear();
+    for (final store in attached) {
       try {
         await store.close();
       } catch (e, s) {
-        _log.warning('A FeatureHub store failed to close', e, s);
+        _log.warning('A FeatureHub store failed to close', safeError(e), s);
       }
     }
   }
@@ -953,7 +975,11 @@ class FeatureHubProvider
       } on InvalidContextException catch (e) {
         return _result(flagKey, invalidContextResolution(defaultValue, e));
       } catch (e, s) {
-        _log.warning("FeatureHub evaluation of '$flagKey' failed", e, s);
+        _log.warning(
+          "FeatureHub evaluation of '$flagKey' failed",
+          safeError(e),
+          s,
+        );
         return _result(flagKey, generalErrorResolution(defaultValue, e));
       }
     }
@@ -968,7 +994,11 @@ class FeatureHubProvider
     final refresh = _refresh ??= Future.sync(connection.refreshIfStale)
         .catchError((Object e, StackTrace s) {
           // a transport of the application's own (the built-in ones log it)
-          _log.warning('${connection.sourceDescription} did not refresh', e, s);
+          _log.warning(
+            '${connection.sourceDescription} did not refresh',
+            safeError(e),
+            s,
+          );
         })
         .whenComplete(() {
           _refresh = null;

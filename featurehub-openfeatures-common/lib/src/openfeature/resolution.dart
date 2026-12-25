@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:featurehub_client_api/api.dart';
 
 import '../evaluated_feature.dart';
+import '../transport/safe_text.dart';
 
 /// The OpenFeature resolution types.
 enum FeatureKind {
@@ -155,7 +156,7 @@ FeatureHubResolution<T> generalErrorResolution<T>(
 ) => FeatureHubResolution.error(
   defaultValue,
   ResolutionErrorCode.general,
-  '$error',
+  safeError(error),
 );
 
 /// The feature's properties (`FeatureState.fp`) if it has any, merged with

@@ -10,6 +10,7 @@ import 'package:web/web.dart' as web;
 
 import 'transport/api_keys.dart';
 import 'transport/edge_request.dart';
+import 'transport/safe_text.dart';
 import 'transport/exact_uri.dart';
 import 'transport/featurehub_transport.dart'
     show
@@ -172,7 +173,7 @@ class EventSourceRepositoryListener {
   void _connect() {
     if (_closed) return;
     final url = connectionUrl;
-    _log.fine('Connecting to ${withoutApiKey(url, _apiKey)}');
+    _log.fine('Connecting to ${safeUrl(url)}');
 
     final es = web.EventSource('${exactUri(url)}');
     _es = es;
@@ -249,7 +250,7 @@ class EventSourceRepositoryListener {
     if (type == 'features') _featuresReceived = true;
     _noteId(msg);
     final data = _data(msg);
-    _log.fine('Event is $type value $data');
+    _log.fine('Event is ${safeKey(type)}');
 
     final state = SSEResultStateExtension.fromJson(type);
     _repository.notify(state, decodeFeatureHubEventData(data));
@@ -269,7 +270,7 @@ class EventSourceRepositoryListener {
     _noteId(msg);
     _earnReset();
     final data = _data(msg);
-    _log.fine('Config event $data');
+    _log.fine('Config event');
     if (featureHubConfigIsStale(data)) {
       // the features already delivered are the last: stop, and report it
       _repository.markEnvironmentStale();

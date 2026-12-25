@@ -10,6 +10,18 @@ OpenFeature providers for Dart.
 * While a changed context's features are awaited, a single feature or a delete changes nothing: the features held are
   those from before the change, and the new full set replaces them. When streaming, no `Last-Event-ID` is kept until a
   connection has sent a full set
+* A `RawFeatureUpdate` has the `contextHeader` it arrived for, as the context may have changed by the time a store is told
+* `decodeFeatureStates`, for stores, skips entries that are not valid features, and throws if none of them is
+* A cancelled `ProviderStateTracker` reports nothing more, even if `cancel()` is not awaited
+* No log, error or event message has a URL's query, user and password, or an API key: they can hold the user's context
+  and tokens. `safeError` gives an error as text that is safe to log. Of the features received, only their
+  number, or their keys and versions, are logged
+* While anything waits for features, passive polling asks again after a failed request, at most once an interval
+  (FeatureHub's own, if it gives one), and closing the connection ends the wait. With an interval of 0 initialisation,
+  a flag being resolved and `setContext` stop waiting once the request has failed
+* A store that is already attached to another repository throws from `attach`, and a provider only closes the stores that
+  attached to it
+* A streaming host that is not a valid URL is logged and fails the connection, rather than being an uncaught error
 * Every request to FeatureHub Edge carries `sdk_version=2` (`edgeSdkVersion`), the protocol generation, and the SDK's
   query parameters come in a fixed order so equal requests have equal URLs for a cache in front of Edge: polling sends
   `apiKey`, `contextSha`, `sdk_version`; streaming sends `contextSha` (the context's sha256, or `0`) then

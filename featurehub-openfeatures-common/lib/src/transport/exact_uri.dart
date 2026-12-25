@@ -41,7 +41,18 @@ final _invalidInPath = RegExp(
 /// [url], an absolute URL, parsed, but with its path and query as they are in
 /// [url], but for the characters a URL can't have (see [validQuery]). Its
 /// fragment is dropped.
+///
+/// Throws a [FormatException] for one that is not valid, without the URL, as it
+/// may hold a password or a token.
 Uri exactUri(String url) {
+  try {
+    return _exactUri(url);
+  } on FormatException catch (e) {
+    throw FormatException(e.message);
+  }
+}
+
+Uri _exactUri(String url) {
   final text = url.split('#').first;
   final authority = text.indexOf('://');
   if (authority < 0) return Uri.parse(text);

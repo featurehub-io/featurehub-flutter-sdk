@@ -58,9 +58,11 @@ class LocalSessionStore implements FeatureStore {
 
   /// The environment's storage key, before any context.
   String? _baseKey;
-  ClientFeatureRepository? _repository;
   bool _perContext = false;
-  Map<String, FeatureState> _store = {};
+
+  /// The features held for [_storageKey], by id: null until there is a full
+  /// set for it, stored or received.
+  Map<String, FeatureState>? _store;
   StreamSubscription<RawFeatureUpdate>? _subscription;
 
   /// Uses [storage], `sessionStorage` by default.
@@ -75,15 +77,16 @@ class LocalSessionStore implements FeatureStore {
 
   @override
   Future<void> attach(FeatureStoreTarget target) async {
+    if (_subscription != null) {
+      throw StateError('LocalSessionStore is attached to another repository');
+    }
     _baseKey = target.featureUrl ?? localSessionStoreDefaultKey;
-    _repository = target.repository;
     _perContext = target.sendsContext;
     final key = _keyFor(target.contextHeader);
     _storageKey = key;
-    final stored = _load(key);
+    final stored = _store = _load(key);
     _subscription = target.repository.rawFeatureUpdates.listen(_update);
     if (stored != null) {
-      _store = stored;
       target.repository.notify(
         SSEResultState.features,
         stored.values.toList(),
@@ -103,15 +106,10 @@ class LocalSessionStore implements FeatureStore {
       if (raw == null) return null;
       final decoded = jsonDecode(raw);
       if (decoded is! Map) return null;
-      return {
-        for (final entry in decoded.entries)
-          '${entry.key}': decodeFeatureState(
-            Map<String, dynamic>.from(entry.value as Map),
-          ),
-      };
+      return {for (final f in decodeFeatureStates(decoded.values)) f.id: f};
     } catch (e) {
       // unreadable or malformed data: start without it
-      _log.fine('Ignoring stored features: $e');
+      _log.fine('Ignoring unreadable stored features (${e.runtimeType})');
       return null;
     }
   }
@@ -119,22 +117,24 @@ class LocalSessionStore implements FeatureStore {
   void _update(RawFeatureUpdate update) {
     if (update.source == localSessionStoreSource) return;
     if (_perContext) {
-      // the features are for the context they were fetched for: the current
-      // one (a response for an earlier context is dropped before here)
-      final key = _keyFor(_repository?.clientContext.generateHeader());
+      // the features are for the context they arrived for, which may have
+      // changed by now
+      final key = _keyFor(update.contextHeader);
       if (key != _storageKey) {
         _storageKey = key;
-        _store = {};
+        _store = null;
       }
     }
     switch (update) {
       case FeaturesReceived(:final features):
         _store = {for (final f in features) f.id: f};
+      // on its own, a single feature would be loaded as if it were every
+      // feature: the next full set has it
       case FeatureReceived(:final feature):
-        _store[feature.id] = feature;
+        _store?[feature.id] = feature;
       case FeatureDeleted(:final key, :final id):
         // by id, as it may have been renamed, or another made with its key
-        _store.removeWhere(
+        _store?.removeWhere(
           (_, f) => id == null || f.id.isEmpty ? f.key == key : f.id == id,
         );
     }
@@ -143,15 +143,16 @@ class LocalSessionStore implements FeatureStore {
 
   void _persist() {
     final key = _storageKey;
-    if (key == null) return;
+    final store = _store;
+    if (key == null || store == null) return;
     try {
       _storage.setItem(
         key,
-        jsonEncode({for (final e in _store.entries) e.key: e.value.toJson()}),
+        jsonEncode({for (final e in store.entries) e.key: e.value.toJson()}),
       );
     } catch (e) {
       // e.g. storage full or disabled: the application still works
-      _log.warning('Unable to store features: $e');
+      _log.warning('Unable to store features: ${safeError(e)}');
     }
   }
 
