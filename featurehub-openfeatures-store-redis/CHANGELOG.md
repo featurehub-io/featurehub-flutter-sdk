@@ -38,3 +38,10 @@
   again if Redis loses it.
 - A store attached to one provider refuses another.
 - An invalid Redis URL is not repeated in the error, as it can have a password.
+- A full set also removes a feature this process received but could not write, and
+  another process stored since, and is written with the newer version of a
+  feature this process holds, as the repository keeps it.
+- If the first write of FeatureHub's features is given up, every operation tries
+  it again until it succeeds, and keeps what another process adds meanwhile.
+- A Redis server's error is a `RedisCommandException` with only its code, such as
+  `WRONGPASS`, as the rest can repeat the password.

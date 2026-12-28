@@ -1,9 +1,11 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
 import 'package:featurehub_client_api/api.dart';
 import 'package:featurehub_openfeatures_common/featurehub_openfeatures_common.dart';
 import 'package:featurehub_openfeatures_yaml_interceptor/featurehub_openfeatures_yaml_interceptor.dart';
+import 'package:logging/logging.dart';
 import 'package:test/test.dart';
 
 void main() {
@@ -155,6 +157,95 @@ void main() {
       await store.close();
       expect(store.connected, false);
     });
+  });
+
+  // featurehub-protocol.yaml conformance errors-in-logs
+  group('a file that cannot be read is not quoted in the log:', () {
+    for (final (name, content, line) in [
+      ('an undefined alias', 'chago: *always-wonder', 1),
+      (
+        'the same key twice',
+        'flagValues:\n  always-wonder: 1\n  always-wonder: 2',
+        3,
+      ),
+      ('an unclosed quote', 'chago: "always-wonder', 1),
+      ('an unknown tag', 'chago: !always-wonder 1', null),
+      ('only text', 'always-wonder', null),
+      ('text as the values', 'flagValues: always-wonder', null),
+      ('not text', null, null),
+    ]) {
+      test(name, () async {
+        final said = <String>[];
+        final sub = Logger.root.onRecord.listen(
+          (r) => said.add('${r.message} ${r.error ?? ''}'),
+        );
+        addTearDown(sub.cancel);
+        if (content == null) {
+          File(yamlFile).writeAsBytesSync([0xff, 0xfe, 0xfd]);
+        } else {
+          File(yamlFile).writeAsStringSync(content);
+        }
+        expect(LocalYamlFeatureStore(filename: yamlFile).features(), isEmpty);
+        LocalYamlValueInterceptor(filename: yamlFile).close();
+        expect(said.join(), isNot(contains('wonder')));
+        if (line != null) expect(said.first, contains('line $line'));
+      });
+    }
+  });
+
+  test('the parser prints nothing of the file', () {
+    final printed = <String>[];
+    runZoned(
+      () {
+        for (final directive in ['%always-wonder 1', '%YAML 1.9']) {
+          final read = features('$directive\n---\nflagValues:\n  tofu: mapo\n');
+          expect(read.single.key, 'tofu');
+        }
+      },
+      zoneSpecification: ZoneSpecification(
+        print: (_, _, _, line) => printed.add(line),
+      ),
+    );
+    expect(printed, isEmpty);
+  });
+
+  // feature-store.yaml yaml.store.after_featurehub; conformance
+  // read-only-yaml-after-store
+  test('loaded after a read-only shared store\'s features it is '
+      'ignored', () async {
+    File(
+      yamlFile,
+    ).writeAsStringSync('flagValues:\n  tofu: mapo\n  uni: true\n');
+    final repo = ClientFeatureRepository();
+    addTearDown(repo.shutdown);
+    final store = LocalYamlFeatureStore(filename: yamlFile);
+    // before the shared store's, they are used until those are loaded
+    store.load(repo);
+    expect(repo.getString('tofu'), 'mapo');
+    void shared(int version) => repo.notify(
+      SSEResultState.features,
+      [
+        FeatureState(
+          id: LocalYamlFeatureStore.shortSha256('tofu'),
+          key: 'tofu',
+          version: version,
+          type: FeatureValueType.STRING,
+          value: 'fried',
+        ),
+      ],
+      source: 'redis-store',
+      replace: true,
+    );
+    shared(-1);
+    await pumpEventQueue();
+    var told = 0;
+    repo.rawFeatureUpdates.listen((_) => told++);
+    repo.featuresChangedStream.listen((_) => told++);
+    store.load(repo);
+    await pumpEventQueue();
+    expect(told, 0);
+    expect(repo.getString('tofu'), 'fried');
+    expect(repo.feature('uni').exists, false);
   });
 
   // feature-store.yaml yaml.store.after_featurehub; conformance

@@ -475,7 +475,8 @@ class EventSource extends Stream<Event> {
       response.stream.listen(null).cancel();
       throw EventSourceSubscriptionException(
         0,
-        "the response is $contentType, not text/event-stream",
+        // (not its type: those are the server's words, and may be anything)
+        "the response is not text/event-stream",
       );
     }
 
@@ -653,7 +654,13 @@ Encoding _encodingForHeaders(Map<String, String> headers) {
 /// Defaults to `application/octet-stream`.
 MediaType _contentTypeForHeaders(Map<String, String> headers) {
   var contentType = headers['content-type'];
-  if (contentType != null) return MediaType.parse(contentType);
+  if (contentType != null) {
+    try {
+      return MediaType.parse(contentType);
+    } on FormatException {
+      // (the error quotes it)
+    }
+  }
   return MediaType("application", "octet-stream");
 }
 

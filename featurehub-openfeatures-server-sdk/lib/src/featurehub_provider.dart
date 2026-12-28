@@ -610,6 +610,23 @@ class FeatureHubProvider
 
   Future<void>? _initializing;
 
+  /// The user a provider with a server-evaluated key is for, once a context or
+  /// a resolution has said: also of the next connection, if one that failed is
+  /// initialized again.
+  final _user = ClientContext()..restrictToOneUser();
+
+  /// Whether there has been a connection: a resolution before that does not say
+  /// who the user is.
+  bool _connected = false;
+
+  /// Throws an [AnotherUserException] if [userkey] is not the user's this
+  /// provider is for (any is, with features evaluated locally).
+  void _checkUser(String? userkey, {bool userKnown = true}) {
+    if (clientEvaluated) return;
+    if (apiKey != null) _user.checkUser(userkey, userKnown: userKnown);
+    repository?.clientContext.checkUser(userkey, userKnown: userKnown);
+  }
+
   /// Connects, and waits for features. Called again while that is in
   /// progress, it waits for the same connection rather than open another.
   @override
@@ -629,6 +646,11 @@ class FeatureHubProvider
     if (!clientEvaluated) {
       try {
         initialContext = mapEvaluationContext(context.toProviderContext());
+        // (often there is only a global context yet: the first resolution's
+        // then says who the user is)
+        if (apiKey != null) {
+          _user.checkUser(initialContext.userkey, userKnown: false);
+        }
       } on InvalidContextException catch (e) {
         _emit(
           ProviderLifecycleEventType.PROVIDER_ERROR,
@@ -665,6 +687,7 @@ class FeatureHubProvider
         );
     if (retained == null) {
       _connection = connection;
+      _connected = true;
       connection.repository.catchAndReleaseMode = _catchAndReleaseMode;
       for (final interceptor in interceptors) {
         connection.repository.addValueInterceptor(interceptor);
@@ -701,8 +724,6 @@ class FeatureHubProvider
         readiness = await connection.startAndWait(
           waitForReady,
           context: initialContext,
-          // (often there is only a global context yet: the first resolution's
-          // then says who the user is)
           userKnown: false,
         );
       } catch (e, s) {
@@ -936,11 +957,9 @@ class FeatureHubProvider
         resolution = fatalResolution(defaultValue);
       } else {
         // even with no features yet, it says who the user is
-        if (connection != null && !clientEvaluated) {
+        if (_connected && !clientEvaluated) {
           try {
-            connection.repository.clientContext.checkUser(
-              mapEvaluationContext(context).userkey,
-            );
+            _checkUser(mapEvaluationContext(context).userkey);
           } on InvalidContextException catch (e) {
             return _result(flagKey, invalidContextResolution(defaultValue, e));
           }
@@ -950,8 +969,7 @@ class FeatureHubProvider
     } else {
       try {
         final mapped = mapEvaluationContext(context);
-        // (allows any user with features evaluated locally)
-        connection.repository.clientContext.checkUser(mapped.userkey);
+        _checkUser(mapped.userkey);
         await _refreshIfStale(connection);
         final evaluation = clientEvaluated
             ? connection.repository.evaluate(

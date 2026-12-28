@@ -7,13 +7,16 @@ import 'package:featurehub_openfeatures_common/featurehub_openfeatures_common.da
 import 'package:test/test.dart';
 
 class _Transport implements FeatureHubTransport {
-  var asked = 0;
+  // (not a count: Dart 3.12's JavaScript compiler takes it to stay 0)
+  final asked = <void>[];
 
   @override
   Future<void> start() async {}
 
   @override
-  Future<void> contextChanged() async => asked++;
+  Future<void> contextChanged() async {
+    asked.add(null);
+  }
 
   @override
   Future<void> refreshIfStale() async {}
@@ -81,7 +84,7 @@ void main() {
       expect(changed, isNotNull);
       expect(connection.contextChangePending, true);
       expect(repo.readyness, Readyness.Stale);
-      expect(transport.asked, 2);
+      expect(transport.asked, hasLength(2));
       var arrived = false;
       changed!.then((_) => arrived = true);
       await pumpEventQueue();

@@ -277,8 +277,16 @@ class ClientFeatureRepository {
   bool _sourceAnswered = false;
 
   /// Whether FeatureHub (or a transport, and not a store) has sent a full set,
-  /// whatever the context.
+  /// whatever the context. In read-only mode the shared store is the source.
   bool get sourceAnswered => _sourceAnswered;
+
+  ({String? header})? _sourceContext;
+
+  /// The context (its `x-featurehub` header, null for none) that the last full
+  /// set from FeatureHub (or a transport, and not a store) was for; null if
+  /// there has been none. A connection that replaces another finds out from it
+  /// whose features are held.
+  ({String? header})? get sourceContext => _sourceContext;
 
   /// A context change is in progress: the next full set is its features. Until
   /// it arrives a single feature or a delete changes nothing, as those held are
@@ -504,15 +512,20 @@ class ClientFeatureRepository {
           // would empty the repository
           final features = _fullSet(data);
           if (features == null) break;
+          final header = clientContext.generateHeader();
           _raw(
             FeaturesReceived(
               List.unmodifiable(features),
               source,
-              contextHeader: clientContext.generateHeader(),
+              contextHeader: header,
             ),
           );
           final fromSource = source == featureHubEdgeSource;
-          if (fromSource) _sourceSetReceived = _sourceAnswered = true;
+          if (fromSource) {
+            _sourceSetReceived = true;
+            _sourceContext = (header: header);
+          }
+          if (fromSource || replace) _sourceAnswered = true;
           final current = fromSource || replace
               ? features
               : _notOutdated(features);
@@ -1065,6 +1078,7 @@ class ClientFeatureRepository {
     _hasReceivedInitialState = false;
     _initialStateResolved = false;
     _sourceSetReceived = _sourceAnswered = false;
+    _sourceContext = null;
     _contextChanging = false;
     _discardCaught();
     if (_readynessState == Readyness.Ready) _setReadyness(Readyness.Stale);

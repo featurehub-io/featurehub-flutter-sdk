@@ -27,7 +27,7 @@ String resolveYamlFile(String? filename, Map<String, String>? environment) {
 /// unreadable or malformed file gives no values.
 Map<String, Object?> loadFlagValues(String path) {
   try {
-    final doc = loadYaml(File(path).readAsStringSync());
+    final doc = _parse(File(path).readAsStringSync());
     if (doc is! Map) return {};
     final values = doc['flagValues'];
     if (values is! Map) return {};
@@ -35,8 +35,25 @@ Map<String, Object?> loadFlagValues(String path) {
   } on PathNotFoundException {
     return {};
   } catch (e) {
-    _log.warning('Unable to read feature values from $path: $e');
+    // (not its message: a parser's can quote the file, which may hold secrets)
+    final line = e is YamlException ? e.span?.start.line : null;
+    _log.warning(
+      'Unable to read feature values from $path: ${e.runtimeType}'
+      '${line == null ? '' : ', line ${line + 1}'}',
+    );
     return {};
+  }
+}
+
+/// Parses [content], without the parser's own warnings: it prints them, with
+/// the line of the file they are about.
+Object? _parse(String content) {
+  final callback = yamlWarningCallback;
+  yamlWarningCallback = (_, [_]) {};
+  try {
+    return loadYaml(content);
+  } finally {
+    yamlWarningCallback = callback;
   }
 }
 
