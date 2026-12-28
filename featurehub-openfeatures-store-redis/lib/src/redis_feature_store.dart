@@ -366,12 +366,16 @@ class RedisFeatureStore implements SharedFeatureStore {
   /// written: until then a refresh does that, and afterwards it only reads.
   bool _read = false;
 
+  /// Whether FeatureHub's full set has still to be written for the first time:
+  /// every operation tries to, until one succeeds.
+  bool get _owed => !_read && _fullSetSent;
+
   /// Whether FeatureHub has sent a full set.
   bool _fullSetSent = false;
 
-  /// Whether Redis has been read, and what it had taken into account. If
-  /// FeatureHub's full set came first, what it leaves out is then removed, as
-  /// when Redis can be read while attaching.
+  /// Whether Redis has been read, and what it had taken into account: what
+  /// FeatureHub's full set leaves out of that is removed, as when Redis can be
+  /// read while attaching, but not what another process adds afterwards.
   bool _looked = false;
 
   Future<void> _queueRefresh() => _serial(() async {
@@ -400,13 +404,16 @@ class RedisFeatureStore implements SharedFeatureStore {
     Iterable<FeatureState> Function() removes = () => const [];
     switch (update) {
       case FeaturesReceived(:final features):
+        // (until there has been a full set, the single features that came)
+        final singles = _unwritten;
+        final held = _known ?? singles;
         // (these may be newer than any this process has seen in Redis)
-        final seen = _leftOut(features, _known);
-        change = (_) => features;
+        final seen = _leftOut(features, held);
+        change = (known) => _withNewer(features, known ?? singles);
+        final set = _unwritten = _withNewer(features, held);
         _fullSetSent = true;
-        _unwritten = features;
         _sentAgain(features);
-        handler = () => _processUpdates(features);
+        handler = () => _processUpdates(set, received: seen);
         removes = () => [...seen, ..._leftOut(features, _lastFeatures)];
       case FeatureReceived(:final feature):
         change = (known) =>
@@ -523,16 +530,18 @@ class RedisFeatureStore implements SharedFeatureStore {
     }
 
     // as if the full set had just arrived
-    final sha = await _redis.get(_shaKey);
-    final stored = sha == null ? null : await _readFeatures();
-    if (stored != null) _lastFeatures = stored;
     final known = _known!;
     _removing.clear();
-    if (await _processUpdates(known)) {
-      _read = true;
-    } else {
-      _removalGivenUp([..._leftOut(known, _lastFeatures), ..._removing]);
+    var written = false;
+    try {
+      written = await _processUpdates(known);
+    } finally {
+      if (!written) {
+        _removalGivenUp([..._leftOut(known, _lastFeatures), ..._removing]);
+      }
     }
+    // with what other processes have added
+    if (written && _pending == 0 && !_closed) await _refreshFromRedis();
   }
 
   /// Loads what another process has written. This only reads: what Redis has
@@ -610,6 +619,25 @@ class RedisFeatureStore implements SharedFeatureStore {
     ];
   }
 
+  /// A full [set] of FeatureHub's, with those that [held] has at a newer
+  /// version in place of its own: it can be out of date (from a cache, say),
+  /// and the repository keeps the newer ones too. One with another key has been
+  /// renamed, and is the set's.
+  static List<FeatureState> _withNewer(
+    List<FeatureState> set,
+    List<FeatureState> held,
+  ) {
+    final byId = {for (final f in held) f.id: f};
+    return [
+      for (final f in set)
+        if (byId[f.id] case final h?
+            when h.key == f.key && _version(h) > _version(f))
+          h
+        else
+          f,
+    ];
+  }
+
   /// By id if there is one: a feature made again with the same key has a new
   /// id, and is another feature.
   static bool _isSame(FeatureState f, String key, String? id) =>
@@ -659,11 +687,16 @@ class RedisFeatureStore implements SharedFeatureStore {
   /// written, or nothing if it has had no full set: a feature written alone
   /// would be loaded by every other process as the whole set.
   ///
+  /// The features in [received] that Redis holds are removed too, but for
+  /// newer copies, which have been made again.
+  ///
   /// Returns false if the write was given up.
   Future<bool> _storeFeatures(
     List<FeatureState> incoming, {
     Set<String> removed = const {},
+    List<FeatureState> received = const [],
   }) async {
+    final leftOut = {for (final f in received) f.id: _version(f)};
     for (var attempt = 0; attempt < retryUpdateCount; attempt++) {
       await _redis.watch(_shaKey);
       final bool written;
@@ -675,15 +708,23 @@ class RedisFeatureStore implements SharedFeatureStore {
         if (!_looked) {
           _looked = true;
           if (stored != null) _lastFeatures = stored;
-          if (_fullSetSent) {
-            // as if FeatureHub's full set had just arrived
-            incoming = _known!;
-            removed = {for (final f in _leftOut(incoming, stored)) f.id};
-          }
         }
+        if (_owed) {
+          // as if FeatureHub's full set had just arrived
+          incoming = _known!;
+          removed = {
+            ...removed,
+            for (final f in _leftOut(incoming, _lastFeatures)) f.id,
+          };
+        }
+        final gone = {
+          ...removed,
+          for (final f in stored ?? const <FeatureState>[])
+            if (_version(f) <= (leftOut[f.id] ?? -1)) f.id,
+        };
         _removing.addAll([
           for (final f in stored ?? const <FeatureState>[])
-            if (removed.contains(f.id)) f,
+            if (gone.contains(f.id)) f,
         ]);
         final base = stored ?? _known ?? _lastFeatures;
         if (base == null) {
@@ -695,7 +736,7 @@ class RedisFeatureStore implements SharedFeatureStore {
           );
           return true;
         }
-        toWrite = _merge(incoming, _withoutUnremoved(base), removed: removed);
+        toWrite = _merge(incoming, _withoutUnremoved(base), removed: gone);
         sha = featuresSha(toWrite);
 
         // (the SHA can outlive the features it is for)
@@ -742,25 +783,28 @@ class RedisFeatureStore implements SharedFeatureStore {
 
   /// A full set: the features this process last saw in Redis that it leaves
   /// out no longer exist (one another process added since is not among them,
-  /// so it is kept).
-  Future<bool> _processUpdates(List<FeatureState> features) => _storeFeatures(
+  /// so it is kept), nor do those this process has [received] from FeatureHub,
+  /// which another process may have stored.
+  Future<bool> _processUpdates(
+    List<FeatureState> features, {
+    List<FeatureState> received = const [],
+  }) => _storeFeatures(
     features,
     removed: {for (final f in _leftOut(features, _lastFeatures)) f.id},
+    received: received,
   );
 
   /// FeatureHub deleted the feature: it is removed by its id (or, without
   /// one, by its key), so a feature made again with the key is not. If Redis
   /// has lost its features, the rest are written.
   Future<bool> _deleteFeature(String key, String? id) async {
-    // (the first read removes whatever FeatureHub's full set leaves out)
-    if (!_looked && _fullSetSent) return _storeFeatures(const []);
     final stored = await _readFeatures();
     final removed = {
       for (final f in stored ?? _lastFeatures ?? const <FeatureState>[])
         if (_isSame(f, key, id)) f.id,
     };
     if (stored != null) {
-      if (removed.isEmpty) return true;
+      if (removed.isEmpty && !_owed) return true;
       // the write may fail before it reads them again
       _removing.addAll(stored.where((f) => removed.contains(f.id)));
     }

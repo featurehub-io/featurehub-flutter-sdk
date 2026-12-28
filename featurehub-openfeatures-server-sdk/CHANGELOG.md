@@ -104,3 +104,6 @@
 - With a `pollInterval` of 0 nothing asks for the features again, so
   initialization fails as soon as its request has, rather than after
   `waitForReady`. A store can still make the provider ready.
+- With a server-evaluated key, a provider that failed to initialize and is
+  initialized again is still for the same one user: another user's context, or
+  one with no user key, is refused with `INVALID_CONTEXT`.

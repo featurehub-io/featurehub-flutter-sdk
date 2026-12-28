@@ -105,6 +105,16 @@ void main() {
     expect(_match(_C.INCLUDES, ['1.2'], '1.2.3'), true);
     expect(_match(_C.EQUALS, ['1.2'], '1.2.3'), false);
     expect(_match(_C.EXCLUDES, ['1.x || >=3.0.0'], '2.0.0'), true);
+    // build metadata is ignored, and an alternative that is any version makes
+    // the whole range *, which has no pre-releases
+    expect(_match(_C.INCLUDES, ['^1.2+build'], '1.3.0'), true);
+    expect(_match(_C.INCLUDES, ['^1.2+build'], '2.0.0'), false);
+    expect(_match(_C.INCLUDES, ['* || >=1.2.3-beta'], '1.2.3-beta'), false);
+    expect(
+      _match(_C.INCLUDES, ['>=0.0.0 || >=1.2.3-beta'], '1.2.3-beta'),
+      false,
+    );
+    expect(_match(_C.INCLUDES, ['>=1.2.3-beta || ^3.0.0'], '1.2.3-beta'), true);
   });
 
   test('values that are not versions or ranges are ignored', () {

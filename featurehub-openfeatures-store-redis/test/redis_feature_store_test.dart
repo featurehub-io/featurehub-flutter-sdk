@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:featurehub_client_api/api.dart';
 import 'package:featurehub_openfeatures_common/featurehub_openfeatures_common.dart';
@@ -890,6 +891,206 @@ void main() {
       expect(held(), {'ling': 1, 'orm': 1});
     });
   });
+
+  // feature-store.yaml redis_store.on_update.FeaturesReceived,
+  // full_set_with_older and before_a_full_set
+  group('an update that could not be written', () {
+    /// FeatureHub sends [feature], which cannot be written.
+    Future<void> unwritten(FeatureState feature) async {
+      redis.failSetAll = true;
+      repo.notify(SSEResultState.feature, feature);
+      await _settle();
+      redis.failSetAll = false;
+    }
+
+    Future<void> set(List<FeatureState> features) async {
+      repo.notify(SSEResultState.features, features);
+      await _settle();
+    }
+
+    // conformance redis-removes-unwritten
+    test('and another process stored is removed by a full set', () async {
+      await store.attach(target());
+      await set([_feature('ling', 1)]);
+      await unwritten(_feature('orm', 1));
+      external([
+        _feature('ling', 1),
+        _feature('orm', 1),
+        _feature('chago', 1), // which this process never had
+      ]);
+      await set([_feature('ling', 1)]);
+      expect(storedVersions(), {'ling': 1, 'chago': 1});
+      await store.refresh();
+      expect(held(), {'ling': 1, 'chago': 1});
+    });
+
+    test('is kept if the stored one is newer', () async {
+      await store.attach(target());
+      await set([_feature('ling', 1)]);
+      await unwritten(_feature('orm', 1));
+      external([_feature('ling', 1), _feature('orm', 2)]);
+      await set([_feature('ling', 1)]);
+      expect(storedVersions(), {'ling': 1, 'orm': 2});
+    });
+
+    // conformance redis-older-set-keeps-newer
+    for (final emptied in [false, true]) {
+      test('is newer than a full set\'s${emptied ? ', with Redis emptied' : ''}'
+          '', () async {
+        await store.attach(target());
+        await set([_feature('ling', 1)]);
+        await unwritten(_feature('ling', 5));
+        if (emptied) redis.data.clear();
+        await set([_feature('ling', 1)]);
+        expect(held(), {'ling': 5});
+        expect(storedVersions(), {'ling': 5});
+        await store.refresh();
+        expect(held(), {'ling': 5});
+      });
+    }
+
+    test('is replaced by an older one with another key', () async {
+      await store.attach(target());
+      await set([_feature('ling', 1)]);
+      await unwritten(_feature('ling', 5));
+      redis.data.clear();
+      await set([_feature('ling', 1, key: 'lingling')]);
+      expect(stored().single.key, 'lingling');
+      expect(stored().single.version, 1);
+    });
+
+    // conformance redis-first-set-after-singles
+    test('as there was no full set, is newer than the first', () async {
+      await store.attach(target());
+      repo.notify(SSEResultState.feature, _feature('ling', 5));
+      repo.notify(SSEResultState.feature, _feature('orm', 5));
+      repo.notify(SSEResultState.deleteFeature, _feature('orm', 5));
+      await _settle();
+      expect(redis.data, isEmpty);
+      await set([_feature('ling', 1), _feature('orm', 1)]);
+      expect(storedVersions(), {'ling': 5, 'orm': 1});
+      expect(held(), {'ling': 5, 'orm': 1});
+    });
+  });
+
+  // feature-store.yaml redis_store.attach.on_error.first_write_given_up;
+  // conformance store-first-write-given-up
+  group('the first write', () {
+    for (final (name, connecting) in [
+      ('after Redis could not be read', false),
+      ('of a set sent while the store connects', true),
+    ]) {
+      for (final next in ['a refresh', 'an update', 'a deletion']) {
+        test('$name is tried until it succeeds, by $next', () async {
+          external([_feature('ling', 1), _feature('chago', 1)]);
+          final set = [_feature('ling', 2), _feature('orm', 1)];
+          redis.failSetAll = true;
+          if (connecting) {
+            redis.hold();
+            final attaching = store.attach(target());
+            repo.notify(SSEResultState.features, set);
+            await _settle();
+            redis.release();
+            await attaching;
+          } else {
+            redis.failGet = true;
+            await store.attach(target());
+            repo.notify(SSEResultState.features, set);
+            await _settle();
+            redis.failGet = false;
+          }
+          await _settle();
+          for (var i = 0; i < 2; i++) {
+            await expectLater(store.refresh(), throwsStateError);
+            expect(storedVersions(), {'ling': 1, 'chago': 1});
+            expect(held(), {'ling': 2, 'orm': 1});
+          }
+
+          external([
+            _feature('ling', 1),
+            _feature('chago', 1),
+            _feature('juad', 1),
+          ]);
+          redis.failSetAll = false;
+          final expected = {'ling': 2, 'orm': 1, 'juad': 1};
+          if (next == 'an update') {
+            repo.notify(SSEResultState.feature, _feature('orm', 2));
+            expected['orm'] = 2;
+          } else if (next == 'a deletion') {
+            repo.notify(SSEResultState.deleteFeature, _feature('orm', 1));
+            expected.remove('orm');
+          }
+          await _settle();
+          await store.refresh();
+          expect(storedVersions(), expected);
+          expect(held(), expected);
+
+          // from then on a refresh only reads
+          redis.data.clear();
+          await store.refresh();
+          expect(redis.data, isEmpty);
+          expect(held(), expected);
+        });
+      }
+    }
+
+    test('of a single feature leaves the stored ones loaded', () async {
+      external([_feature('ling', 1), _feature('chago', 1)]);
+      redis
+        ..failGet = true
+        ..failSetAll = true;
+      await store.attach(target());
+      repo.notify(SSEResultState.feature, _feature('ling', 2));
+      await _settle();
+      redis.failGet = false;
+      await expectLater(store.refresh(), throwsStateError);
+      expect(held(), {'ling': 2, 'chago': 1});
+    });
+  });
+
+  // featurehub-protocol.yaml conformance errors-in-logs
+  test(
+    'a Redis server\'s error is logged with no more than its code',
+    () async {
+      final said = <String>[];
+      final sub = Logger.root.onRecord.listen(
+        (r) => said.add('${r.message} ${r.error ?? ''}'),
+      );
+      addTearDown(sub.cancel);
+      final server = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(server.close);
+      server.listen((socket) {
+        socket.listen((_) {
+          socket.write(
+            '-ERR unknown command `AUTH`, with args beginning with: `ling`, '
+            '`always-wonder`\r\n',
+          );
+        }, onError: (_) {});
+      });
+      for (final login in ['ling:always-wonder@', '']) {
+        final url = 'redis://${login}127.0.0.1:${server.port}';
+        if (login.isNotEmpty) {
+          await expectLater(
+            RedisFeatureStore.fromUrl(url),
+            throwsA(
+              predicate((e) {
+                said.add('$e');
+                return true;
+              }),
+            ),
+          );
+        }
+        final lazy = RedisFeatureStore.lazy(url);
+        await lazy.attach(target());
+        repo.notify(SSEResultState.features, [_feature('ling', 1)]);
+        await _settle();
+        await lazy.close();
+      }
+      expect(said.where((s) => s.contains('ERR')), hasLength(greaterThan(2)));
+      expect(said.join('\n'), isNot(contains('always-wonder')));
+      expect(said.join('\n'), isNot(contains('AUTH')));
+    },
+  );
 
   group('when Redis holds no features', () {
     setUp(() => store.attach(target()));

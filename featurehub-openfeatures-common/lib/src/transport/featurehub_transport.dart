@@ -90,6 +90,9 @@ abstract interface class FeatureHubTransport {
   Future<void> refreshIfStale();
 
   /// Stops, releasing any connections.
+  ///
+  /// Notify nothing after this: another connection may have replaced this one,
+  /// and be keeping the same repository up to date.
   Future<void> close();
 }
 

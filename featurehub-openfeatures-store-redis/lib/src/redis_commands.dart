@@ -26,6 +26,34 @@ abstract interface class RedisCommands {
   Future<void> close();
 }
 
+/// An error that the Redis server answered with, or the `redis` package gave.
+///
+/// It has no more of the server's error than its code, such as `ERR` or
+/// `WRONGPASS`: the rest can repeat the command, a password included.
+class RedisCommandException implements Exception {
+  /// The error's code, or null if it has none.
+  final String? code;
+
+  RedisCommandException._(String? message)
+    : code = _code.firstMatch(message ?? '')?[1];
+
+  static final _code = RegExp(r'^-?([A-Z][A-Z0-9]*)(?:\s|$)');
+
+  @override
+  String toString() => 'Redis error${code == null ? '' : ' $code'}';
+}
+
+/// Runs [command], whose errors are then safe to log.
+Future<T> _safely<T>(Future<T> Function() command) async {
+  try {
+    return await command();
+  } on RedisError catch (e, s) {
+    Error.throwWithStackTrace(RedisCommandException._(e.error), s);
+  } on RedisRuntimeError catch (_, s) {
+    Error.throwWithStackTrace(RedisCommandException._(null), s);
+  }
+}
+
 /// [RedisCommands] over a connection from the `redis` package.
 ///
 /// The connection must be used by one operation at a time;
@@ -53,10 +81,10 @@ class PackageRedisCommands implements RedisCommands {
         : await connection.connect(host, port);
     try {
       if (password != null) {
-        await command.send_object(['AUTH', ?username, password]);
+        await _safely(() => command.send_object(['AUTH', ?username, password]));
       }
       if (database != null) {
-        await command.send_object(['SELECT', '$database']);
+        await _safely(() => command.send_object(['SELECT', '$database']));
       }
     } catch (e) {
       await connection.close();
@@ -67,34 +95,37 @@ class PackageRedisCommands implements RedisCommands {
 
   @override
   Future<String?> get(String key) async {
-    final value = await _command.get(key);
+    final value = await _safely(() => _command.get(key));
     return value == null ? null : '$value';
   }
 
   @override
   Future<List<String?>> getAll(List<String> keys) async {
-    final values = await _command.send_object(['MGET', ...keys]) as List;
+    final values =
+        await _safely(() => _command.send_object(['MGET', ...keys])) as List;
     return [for (final value in values) value == null ? null : '$value'];
   }
 
   @override
-  Future<void> set(String key, String value) => _command.set(key, value);
+  Future<void> set(String key, String value) =>
+      _safely(() => _command.set(key, value));
 
   @override
-  Future<void> watch(String key) => _command.send_object(['WATCH', key]);
+  Future<void> watch(String key) =>
+      _safely(() => _command.send_object(['WATCH', key]));
 
   @override
-  Future<void> unwatch() => _command.send_object(['UNWATCH']);
+  Future<void> unwatch() => _safely(() => _command.send_object(['UNWATCH']));
 
   @override
   Future<bool> setAll(Map<String, String> values) async {
-    final transaction = await _command.multi();
+    final transaction = await _safely(_command.multi);
     for (final e in values.entries) {
       // these complete with EXEC; a failed EXEC never completes them
       transaction.set(e.key, e.value).ignore();
     }
     try {
-      await transaction.exec();
+      await _safely(transaction.exec);
       return true;
     } on TransactionError {
       return false;

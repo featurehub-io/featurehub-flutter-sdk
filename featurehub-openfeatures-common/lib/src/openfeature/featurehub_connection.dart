@@ -83,7 +83,8 @@ class FeatureHubConnection {
   /// The [ClientFeatureRepository.fullSetsReceived] that [_heldHeader] is for.
   int _heldSets = 0;
 
-  /// Whether [setContext] has given a context.
+  /// Whether [setContext], or the connection this one replaces, has given a
+  /// context.
   bool _contextSet = false;
 
   /// Completes when this is closed: no wait for a context goes on after it.
@@ -170,7 +171,16 @@ class FeatureHubConnection {
       validatePollInterval(pollInterval);
     }
 
-    if (!clientEvaluated) this.repository.clientContext.restrictToOneUser();
+    if (!clientEvaluated) {
+      this.repository.clientContext.restrictToOneUser();
+      // this replaces another connection, which was for the same user: what
+      // the repository holds is for the context that one had
+      if (this.repository.sourceContext case (:final header)) {
+        _contextHeader = _heldHeader = header;
+        _heldSets = this.repository.fullSetsReceived;
+        _contextSet = true;
+      }
+    }
     final target = FeatureHubTransportTarget(
       repository: this.repository,
       host: host,
@@ -234,22 +244,25 @@ class FeatureHubConnection {
   /// [storedContext] is the context that features a store has already loaded
   /// are for, if the user's own context may have changed since. If it is not
   /// [context], they are only the previous context's, as after [setContext].
+  ///
+  /// A connection made with the [repository] of one that has been closed
+  /// replaces it, and with a server-evaluated key is for the same one user.
+  /// Without a [context] it fetches the features for the one the user has now.
   Future<void> start({
     MappedContext? context,
     bool userKnown = true,
     MappedContext? storedContext,
   }) async {
     if (_started) return;
-    if (context != null && (userKnown || context.userkey != null)) {
-      repository.clientContext.checkUser(context.userkey);
+    if (context != null) {
+      repository.clientContext.checkUser(context.userkey, userKnown: userKnown);
     }
     _started = true;
     // features fetched before this are those of setContext's context
-    final changed =
-        !clientEvaluated &&
-        context != null &&
-        _contextSet &&
-        context.header != _contextHeader;
+    final header = context != null
+        ? context.header
+        : repository.clientContext.generateHeader();
+    final changed = !clientEvaluated && _contextSet && header != _contextHeader;
     final stored =
         !clientEvaluated &&
         context != null &&
@@ -263,9 +276,10 @@ class FeatureHubConnection {
       _contextChangedAt = DateTime.now();
       repository.contextChanging();
     }
+    if (changed) _contextHeader = header;
     if (!clientEvaluated && context != null) {
       context.applyTo(repository.clientContext);
-      _contextHeader = context.header;
+      _contextHeader = header;
       repository.clientContext.build(userKnown: userKnown);
     }
     final started = _transport.start();

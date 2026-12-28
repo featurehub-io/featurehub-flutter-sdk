@@ -44,10 +44,12 @@ class ClientContext implements StrategyContext {
 
   /// Throws an [AnotherUserException] if this is restricted to one user
   /// ([restrictToOneUser]), and [userkey] is not theirs. The first one given is,
-  /// null or empty (an anonymous user) included.
-  void checkUser(String? userkey) {
+  /// null or empty (an anonymous user) included, unless [userKnown] is false:
+  /// then no user key does not say yet who the user is.
+  void checkUser(String? userkey, {bool userKnown = true}) {
     if (!_oneUser) return;
     if (userkey == '') userkey = null;
+    if (!userKnown && !_userKnown && userkey == null) return;
     if (_userKnown && userkey != _user) throw AnotherUserException();
     _userKnown = true;
     _user = userkey;
@@ -145,15 +147,13 @@ class ClientContext implements StrategyContext {
   /// that user is.
   void build({bool userKnown = true}) {
     if (_oneUser) {
-      if (userKnown || _userKnown || _userkey != null) {
-        try {
-          checkUser(_userkey);
-        } on AnotherUserException {
-          _attributes
-            ..clear()
-            ..addAll(_accepted);
-          rethrow;
-        }
+      try {
+        checkUser(_userkey, userKnown: userKnown);
+      } on AnotherUserException {
+        _attributes
+          ..clear()
+          ..addAll(_accepted);
+        rethrow;
       }
       _accepted = Map.of(_attributes);
     }

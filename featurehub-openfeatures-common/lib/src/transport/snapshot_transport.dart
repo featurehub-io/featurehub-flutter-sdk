@@ -61,6 +61,7 @@ class FeatureSnapshotClient {
   int _etagContext = 0;
   DateTime _nextRequest = DateTime.fromMillisecondsSinceEpoch(0);
   bool _dead = false;
+  bool _closed = false;
 
   FeatureSnapshotClient(
     String url,
@@ -94,6 +95,10 @@ class FeatureSnapshotClient {
 
   /// When [request] next fetches without being forced.
   DateTime get nextRequestAllowed => _nextRequest;
+
+  /// Makes no more requests, and drops the answer to one being made: another
+  /// connection may have replaced this one.
+  void close() => _closed = true;
 
   /// The `ETag` of the features last loaded.
   String? get etag => _etag;
@@ -134,7 +139,7 @@ class FeatureSnapshotClient {
       withSafeErrors(() => _request(force: force));
 
   Future<void> _request({required bool force}) async {
-    if (_dead) return;
+    if (_dead || _closed) return;
     final started = DateTime.now();
     if (!force && started.isBefore(_nextRequest)) return;
     _requestsMade++;
@@ -161,8 +166,9 @@ class FeatureSnapshotClient {
     final limit = requestTimeout;
     final response = await (limit == null ? fetch() : fetch().timeout(limit));
 
-    // the context changed while waiting: these features are for the old one
-    if (requestUrl != uri || _context != context) return;
+    // closed, and perhaps replaced, or the context changed while waiting:
+    // these features are for the old one
+    if (_closed || requestUrl != uri || _context != context) return;
 
     final status = response.statusCode ?? 0;
     if (status == 304) {
@@ -251,6 +257,12 @@ class FeatureSnapshotTransport extends PollingTransport {
   Future<void> contextChanged() {
     client.forgetEtag();
     return super.contextChanged();
+  }
+
+  @override
+  Future<void> close() {
+    client.close();
+    return super.close();
   }
 
   @override

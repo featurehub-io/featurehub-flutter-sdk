@@ -53,6 +53,7 @@ class FeatureHubRestClient {
   /// for an earlier context, even if the context has changed back since.
   int _changes = 0;
   bool _deadConnection = false;
+  bool _closed = false;
   DateTime _cacheTimeout;
 
   /// The configured poll interval.
@@ -201,14 +202,16 @@ class FeatureHubRestClient {
       if (environment == null) continue;
       if (environment is! Map) {
         throw FormatException(
-          'FeatureHub sent an environment that is not an object: $environment',
+          'FeatureHub sent an environment that is not an object: '
+          '${environment.runtimeType}',
         );
       }
       final states = environment['features'];
       if (states == null) continue;
       if (states is! List) {
         throw FormatException(
-          'FeatureHub sent features that are not an array: $states',
+          'FeatureHub sent features that are not an array: '
+          '${states.runtimeType}',
         );
       }
       final id = environment['id'];
@@ -333,6 +336,10 @@ class FeatureHubRestClient {
     return _repository;
   }
 
+  /// Makes no more requests, and drops the answer to one being made: another
+  /// connection may have replaced this one.
+  void close() => _closed = true;
+
   /// Whether features have been loaded, and the context they were for.
   bool _loaded = false;
   String? _heldHeader;
@@ -366,7 +373,9 @@ class FeatureHubRestClient {
   /// changes meanwhile. If it is [direct] (not a connection's, which does it
   /// itself), readiness is Stale until a changed context's features arrive.
   Future<void> _send({bool force = false, bool direct = false}) {
-    if (_deadConnection || !force && DateTime.now().isBefore(_cacheTimeout)) {
+    if (_deadConnection ||
+        _closed ||
+        !force && DateTime.now().isBefore(_cacheTimeout)) {
       return Future.value();
     }
     if (direct && _loaded && xFeatureHubHeader != _heldHeader) {
@@ -403,7 +412,7 @@ class FeatureHubRestClient {
     // the context changed while this was in flight: its features are the
     // previous context's, and the forced request the change made (queued
     // behind this one) brings the new context's
-    bool isCurrent() => !timedOut && sameContext();
+    bool isCurrent() => !timedOut && !_closed && sameContext();
 
     Future<void> fetch() async {
       try {
@@ -428,7 +437,7 @@ class FeatureHubRestClient {
         if (!_isRejection(e.code)) rethrow;
         // (of an earlier context's request: the new one's finds out for
         // itself, as nothing of an earlier context's is used)
-        if (sameContext()) _rejected(e.code);
+        if (isCurrent()) _rejected(e.code);
       }
     }
 
@@ -489,6 +498,12 @@ class FeatureHubPollingTransport extends PollingTransport {
   // one request: a connection's context change waits for the newest context
   // itself, and requests are made one at a time
   Future<void> fetch({bool force = false}) => client._send(force: force);
+
+  @override
+  Future<void> close() {
+    client.close();
+    return super.close();
+  }
 
   @override
   int get requestsMade => client.requestsMade;
