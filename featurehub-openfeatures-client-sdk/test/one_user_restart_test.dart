@@ -6,6 +6,7 @@
 @TestOn('vm')
 library;
 
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:featurehub_openfeatures_client_sdk/featurehub_openfeatures_client_sdk.dart';
@@ -49,5 +50,63 @@ void main() {
     await provider.initialize(context('ling', 'paid'));
     expect(contexts.skip(1), ['plan=paid,userkey=ling']);
     expect(resolve(), ErrorCode.flagNotFound.name);
+  });
+
+  test('a second try after one that timed out has the plan of now', () async {
+    final held = <HttpRequest>[];
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => server.close(force: true));
+    Future<void> answer(HttpRequest request, String value, int version) {
+      request.response.write(
+        jsonEncode([
+          {
+            'id': 'env',
+            'features': [
+              {
+                'id': '1',
+                'key': 'tofu',
+                'version': version,
+                'type': 'STRING',
+                'value': value,
+              },
+            ],
+          },
+        ]),
+      );
+      return request.response.close();
+    }
+
+    server.listen((request) {
+      held.add(request);
+      if (held.length > 1) answer(request, 'mapo', 1);
+    });
+    final provider = FeatureHubProvider(
+      host: 'http://127.0.0.1:${server.port}',
+      apiKey: 'default/env/key',
+      mode: FeatureHubUpdateMode.activePolling,
+      waitForReady: const Duration(milliseconds: 200),
+    );
+    addTearDown(provider.shutdown);
+    EvaluationContext plan(String plan) =>
+        EvaluationContext(targetingKey: 'ling', attributes: {'plan': plan});
+    final events = <ProviderEventType>[];
+    provider.events.listen((e) => events.add(e.type));
+
+    await provider.initialize(plan('free'));
+    expect(events, [ProviderEventType.error]);
+    await provider.initialize(plan('paid'));
+    expect(events.last, ProviderEventType.ready);
+    expect(
+      [for (final r in held) r.headers.value('x-featurehub')],
+      ['plan=free,userkey=ling', 'plan=paid,userkey=ling'],
+    );
+    // the first try's answer comes at last
+    await answer(held.first, 'plain', 9);
+    await Future<void>.delayed(const Duration(milliseconds: 60));
+    expect(
+      provider.resolveStringValue('tofu', 'uni', plan('paid')).value,
+      'mapo',
+    );
+    expect(held, hasLength(2));
   });
 }

@@ -158,6 +158,20 @@ the change (`contextChangePending` is true): that same user's own.
 `repository.clientContext.build()` on its own can't be awaited, and doesn't
 make readiness `Stale`, so don't use it to change a connection's context.
 
+### Replacing a connection
+
+To change how the features are fetched, from streaming to polling say, make
+another `FeatureHubConnection` with the same `repository`, and `start` it. It
+replaces the one before, which is closed if it was still open, and nothing
+that one still brings is used. With a server-evaluated key it is for the same
+one user, and fetches the features for the context they have now.
+
+Only that makes a new connection. Once a connection is closed, reading a
+feature, calling `refreshIfStale` or changing the context connects to nothing:
+the repository keeps the features it has, and a changed context is sent by the
+next connection. An OpenFeature provider that has been shut down can't be used
+again: create a new one.
+
 ## Serving features from your own server
 
 A server can pass its features on to its own clients, for example a web

@@ -87,8 +87,17 @@ class FeatureHubConnection {
   /// context.
   bool _contextSet = false;
 
-  /// Completes when this is closed: no wait for a context goes on after it.
-  final _closed = Completer<void>();
+  /// True once this is closed: no wait for a context goes on after it. (Not a
+  /// future: what waits for one is kept until it completes, so each wait would
+  /// be kept until this is closed.)
+  final _closed = BehaviorSubject.seeded(false);
+
+  /// The open connection of each repository, which another one made for it
+  /// replaces.
+  static final _open = Expando<FeatureHubConnection>();
+
+  /// The refreshes being waited for, which [close] ends.
+  final _refreshes = <Completer<void>>{};
   DateTime? _contextChangedAt;
   int _contextRequests = 0;
   bool _contextRequestErred = false;
@@ -111,6 +120,9 @@ class FeatureHubConnection {
   ///
   /// [transportFactory] replaces the built-in transports with your own (see
   /// [FeatureHubTransport]); [transport] gives one directly (for tests).
+  ///
+  /// A [repository] has one connection: if it still has an open one, this
+  /// replaces it, and closes it.
   ///
   /// Throws an [ArgumentError] for a [featuresUrl] together with a [host] or
   /// [apiKey], or with [FeatureHubUpdateMode.streaming] for the built-in
@@ -199,6 +211,12 @@ class FeatureHubConnection {
     );
     _transport =
         transport ?? transportFactory?.call(target) ?? _builtIn(target);
+
+    // nothing the one this replaces still brings is used
+    _open[this.repository]?.close().catchError((Object e, StackTrace s) {
+      _log.warning('A connection failed to close', safeError(e), s);
+    }).ignore();
+    _open[this.repository] = this;
   }
 
   /// The built-in transport for [target]:
@@ -245,8 +263,8 @@ class FeatureHubConnection {
   /// are for, if the user's own context may have changed since. If it is not
   /// [context], they are only the previous context's, as after [setContext].
   ///
-  /// A connection made with the [repository] of one that has been closed
-  /// replaces it, and with a server-evaluated key is for the same one user.
+  /// A connection made with the [repository] of another replaces it, and with
+  /// a server-evaluated key is for the same one user.
   /// Without a [context] it fetches the features for the one the user has now.
   Future<void> start({
     MappedContext? context,
@@ -368,11 +386,10 @@ class FeatureHubConnection {
     if (current != Readyness.NotReady) return current;
     return _asking(
       Rx.merge<Object>([
-            repository.readynessStream.where((r) => r != Readyness.NotReady),
-            _closed.future.asStream().map((_) => true),
-          ]).first
-          .then((_) => repository.readyness)
-          .timeout(timeout, onTimeout: () => repository.readyness),
+        repository.readynessStream.where((r) => r != Readyness.NotReady),
+        _closed.where((closed) => closed),
+        TimerStream(true, timeout),
+      ]).first.then((_) => repository.readyness),
     );
   }
 
@@ -537,22 +554,34 @@ class FeatureHubConnection {
   /// good or this is closed, or after [timeout].
   Future<Readyness> _contextArrived(Duration timeout) => _asking(
     Rx.merge<Object>([
-          repository.readynessStream.where(
-            (r) => r == Readyness.Ready || r == Readyness.Failed,
-          ),
-          repository.connectionFailedStream.where((failed) => failed),
-          repository.environmentStaleStream.where((stale) => stale),
-          _closed.future.then((_) => true).asStream(),
-        ]).first
-        .then((_) => repository.readyness)
-        .timeout(timeout, onTimeout: () => repository.readyness),
+      repository.readynessStream.where(
+        (r) => r == Readyness.Ready || r == Readyness.Failed,
+      ),
+      repository.connectionFailedStream.where((failed) => failed),
+      repository.environmentStaleStream.where((stale) => stale),
+      _closed.where((closed) => closed),
+      TimerStream(true, timeout),
+    ]).first.then((_) => repository.readyness),
   );
 
   /// Passive polling: fetches the features if they are older than
   /// [pollInterval]. Does nothing in the other modes. It no longer waits once
   /// this is closed.
-  Future<void> refreshIfStale() =>
-      Future.any([_transport.refreshIfStale(), _closed.future]);
+  Future<void> refreshIfStale() {
+    if (_closed.value) return Future.value();
+    final refreshed = _transport.refreshIfStale();
+    final refresh = Completer<void>();
+    _refreshes.add(refresh);
+    refreshed.then(
+      (_) {
+        if (_refreshes.remove(refresh)) refresh.complete();
+      },
+      onError: (Object e, StackTrace s) {
+        if (_refreshes.remove(refresh)) refresh.completeError(e, s);
+      },
+    );
+    return refresh.future;
+  }
 
   /// Whether the last request failed and nothing will ask again by itself, as
   /// the poll interval is zero.
@@ -563,7 +592,12 @@ class FeatureHubConnection {
   };
 
   Future<void> close() async {
-    if (!_closed.isCompleted) _closed.complete();
+    _closed.value = true;
+    if (identical(_open[repository], this)) _open[repository] = null;
+    for (final refresh in _refreshes) {
+      refresh.complete();
+    }
+    _refreshes.clear();
     await _transport.close();
   }
 }

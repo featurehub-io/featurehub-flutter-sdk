@@ -1,5 +1,5 @@
-// A connection that is closed, and another made with the same repository for
-// the same one user (featurehub-protocol.yaml transport.replaced_connection
+// A connection that is replaced by another made with the same repository, closed
+// first or still open, for the same one user (featurehub-protocol.yaml transport.replaced_connection
 // and providers.context_change.single_context.one_user_enforced.afterwards;
 // conformance replaced-connection, replaced-connection-carries-on,
 // another-user-after-restart).
@@ -18,6 +18,22 @@ const _passive = FeatureHubUpdateMode.passivePolling;
 
 MappedContext _plan(String plan, {String? user = 'ling'}) =>
     mapEvaluationContext({'targetingKey': user, 'plan': plan});
+
+class _Counting implements FeatureHubTransport {
+  int closed = 0;
+
+  @override
+  Future<void> start() async {}
+
+  @override
+  Future<void> contextChanged() async {}
+
+  @override
+  Future<void> refreshIfStale() async {}
+
+  @override
+  Future<void> close() async => closed++;
+}
 
 void main() {
   late HttpServer server;
@@ -103,15 +119,21 @@ void main() {
   for (final own in [false, true]) {
     group(own ? 'from your own server' : 'from FeatureHub', () {
       for (final status in [200, 403, if (!own) 236]) {
-        for (final late in [false, true]) {
-          test('a $status to the one replaced changes nothing, '
-              '${late ? 'after' : 'before'} the new one\'s', () async {
+        for (final (late, closed) in [
+          (false, true),
+          (true, true),
+          (false, false),
+          (true, false),
+        ]) {
+          test('a $status to the one replaced ${closed ? '' : 'while open '}'
+              'changes nothing, ${late ? 'after' : 'before'} the new '
+              'one\'s', () async {
             hold = true;
             ownServer = own;
             final old = connect(own: own);
             old.start(context: _plan('free')).ignore();
             await until(() => requests.length == 1);
-            await old.close();
+            if (closed) await old.close();
 
             final replacing = connect(
               own: own,
@@ -141,13 +163,19 @@ void main() {
     });
   }
 
-  for (final evaluated in [true, false]) {
+  for (final (evaluated, closed) in [
+    (true, true),
+    (false, true),
+    (true, false),
+    (false, false),
+  ]) {
     test('the new one has the user\'s context, and carries on '
-        '(${evaluated ? 'server' : 'client'}-evaluated)', () async {
+        '(${evaluated ? 'server' : 'client'}-evaluated, the first '
+        '${closed ? 'closed' : 'open'})', () async {
       serverEvaluated = evaluated;
       final first = connect();
       await first.startAndWait(_wait, context: _plan('free'));
-      await first.close();
+      if (closed) await first.close();
 
       final second = connect();
       await second.startAndWait(_wait);
@@ -210,6 +238,34 @@ void main() {
       expect(requests, hasLength(2));
     });
   }
+
+  test('one replaced while open stops polling', () async {
+    final transports = [_Counting(), _Counting()];
+    final [first, second] = [
+      for (final transport in transports)
+        FeatureHubConnection(repository: repo, transport: transport),
+    ];
+    expect([for (final t in transports) t.closed], [1, 0]);
+    // (closing the old one afterwards does not touch the new one)
+    await first.close();
+    expect(transports.last.closed, 0);
+    await second.close();
+    expect(transports.last.closed, 1);
+  });
+
+  test('a connection that cannot be made replaces nothing', () async {
+    final transport = _Counting();
+    final open = FeatureHubConnection(repository: repo, transport: transport);
+    expect(
+      () => FeatureHubConnection(
+        repository: repo,
+        transportFactory: (_) => throw StateError('chago'),
+      ),
+      throwsStateError,
+    );
+    expect(transport.closed, 0);
+    await open.close();
+  });
 
   group('another user', () {
     final refused = throwsA(isA<AnotherUserException>());
