@@ -310,10 +310,28 @@ final class FeatureHubProvider
   /// provider that sends the context, there is never another.
   final _user = fh.ClientContext()..restrictToOneUser();
 
+  /// A connection the application gave, which has not been used yet, as the
+  /// context was another user's.
+  fh.FeatureHubConnection? _given;
+
+  /// The connection in use: the one that has replaced this provider's, if the
+  /// application has made another for its [repository].
+  fh.FeatureHubConnection? _current() {
+    final connection = _connection;
+    if (connection == null) return null;
+    return _connection =
+        fh.FeatureHubConnection.openFor(connection.repository) ?? connection;
+  }
+
   /// Throws an [fh.InvalidContextException] if FeatureHub cannot represent
-  /// [context], or it is another user's.
-  fh.MappedContext _mapped(EvaluationContext context) {
+  /// [context], or it is another user's. If it is [starting] the provider, a
+  /// connection the application gave may be for a user already.
+  fh.MappedContext _mapped(EvaluationContext context, {bool starting = false}) {
     final mapped = fh.mapEvaluationContext(_contextMap(context));
+    if (starting) {
+      final given = _given ??= _connectionFactory?.call(this);
+      if (given != null) _user.sameUserAs(given.repository.clientContext);
+    }
     _user.checkUser(mapped.userkey);
     return mapped;
   }
@@ -370,7 +388,7 @@ final class FeatureHubProvider
     if (invalidContexts != _invalidContexts) return;
     _emit(ProviderEventType.contextChanged);
     final cause = _staleUnreported;
-    final connection = _connection;
+    final connection = _current();
     _staleUnreported = null;
     if (cause != null && connection != null) _reportStale(connection, cause);
   }
@@ -404,7 +422,7 @@ final class FeatureHubProvider
     fh.MappedContext? initialContext;
     if (!clientEvaluated) {
       try {
-        initialContext = _mapped(context);
+        initialContext = _mapped(context, starting: true);
       } on fh.InvalidContextException catch (e) {
         _awaitingContext = _connection == null;
         _rejectContext(e);
@@ -418,7 +436,10 @@ final class FeatureHubProvider
     _startContext = initialContext;
     // one still waiting for features, along with what its stores follow
     if (_connection case final earlier?) await _abandon(earlier);
+    final given = _given;
+    _given = null;
     final connection =
+        given ??
         _connectionFactory?.call(this) ??
         fh.FeatureHubConnection(
           host: host,
@@ -614,7 +635,7 @@ final class FeatureHubProvider
     EvaluationContext previousContext,
     EvaluationContext newContext,
   ) async {
-    final connection = _connection;
+    final connection = _current();
     final started = connection != null || _startContext != null;
     if (clientEvaluated || !started && !_awaitingContext) {
       // client-evaluated features are evaluated against each new context
@@ -624,7 +645,7 @@ final class FeatureHubProvider
 
     final fh.MappedContext mapped;
     try {
-      mapped = _mapped(newContext);
+      mapped = _mapped(newContext, starting: !started);
     } on fh.InvalidContextException catch (e) {
       // no request is made for it, and the connection keeps the last valid one
       _rejectContext(e);
@@ -707,9 +728,11 @@ final class FeatureHubProvider
     _lateReady = null;
     await _tracker?.cancel();
     _tracker = null;
-    final connection = _connection;
+    final connection = _current();
     _connection = null;
     await connection?.close();
+    await _given?.close();
+    _given = null;
     await _closeStores();
     for (final interceptor in interceptors) {
       interceptor.close();
@@ -757,7 +780,7 @@ final class FeatureHubProvider
     T defaultValue,
     EvaluationContext context,
   ) {
-    final connection = _connection;
+    final connection = _current();
     fh.FeatureHubResolution<T> resolution;
 
     final invalid = _invalidContext;

@@ -27,6 +27,11 @@ OpenFeature providers for Dart.
   first request has the context the user has now, and the features held are not taken for those of a context that
   changed in between. Nothing the closed one still brings is used. `ClientFeatureRepository.sourceContext` is the
   context of the features held, and `FeatureHubRestClient` and `FeatureSnapshotClient` have a `close()`
+* `startAndWait` with another context, on a connection that has already started, changes the context rather than ignoring
+  it. A connection started without a context has the one already built
+* A host that is not a valid URL, one without its `https://` say, is kept out of logs and errors with the API key and
+  context added to it, as a valid one's are
+* `FeatureHubConnection.openFor` gives a repository's open connection
 * No error quotes a `Content-Type`, or an answer that is not in FeatureHub's format
 * Reading a flag, or a wait that timed out, leaves nothing in memory until the connection closes
 * Every request to FeatureHub Edge carries `sdk_version=2` (`edgeSdkVersion`), the protocol generation, and the SDK's

@@ -220,9 +220,23 @@ class RedisFeatureStore implements SharedFeatureStore {
   /// Opens connections to the Redis [url] describes.
   static Future<RedisCommands> Function() _opener(String url) {
     // (the errors leave out the URL, as it can have a password)
+    try {
+      return _parse(url);
+    } on FormatException {
+      throw ArgumentError(_invalidUrl, 'url');
+    } on ArgumentError {
+      throw ArgumentError(_invalidUrl, 'url');
+    }
+  }
+
+  static const _invalidUrl =
+      'must be a redis:// URL, with any special character in its username or '
+      'password percent-encoded, and a number for its database';
+
+  static Future<RedisCommands> Function() _parse(String url) {
     final uri = Uri.tryParse(url);
     if (uri == null || uri.scheme != 'redis' && uri.scheme != 'rediss') {
-      throw ArgumentError('must be a redis:// URL', 'url');
+      throw const FormatException();
     }
     String? username;
     String? password;

@@ -4,6 +4,7 @@
 @TestOn('vm')
 library;
 
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -14,6 +15,7 @@ import 'package:featurehub_sse_client/featurehub_sse_client.dart'
     show ReconnectPolicy;
 import 'package:http/http.dart' as http;
 import 'package:logging/logging.dart';
+import 'package:openapi_dart_common/openapi.dart' show ApiException;
 import 'package:test/test.dart';
 
 const _apiKey = 'default/kohn-kaen/fwend-key';
@@ -50,7 +52,7 @@ void main() {
     final level = Logger.root.level;
     Logger.root.level = Level.ALL;
     final sub = Logger.root.onRecord.listen(
-      (r) => said.add('${r.message} ${r.error ?? ''}'),
+      (r) => said.add('${r.message} ${r.error ?? ''} ${r.stackTrace ?? ''}'),
     );
     addTearDown(() async {
       await sub.cancel();
@@ -184,6 +186,120 @@ void main() {
       });
     });
   }
+
+  /// [error] in full: its text, and all it holds of what caused it.
+  String inFull(Object? error) => switch (error) {
+    null => '',
+    FormatException(:final source) => '$error $source',
+    ArgumentError(:final invalidValue) => '$error $invalidValue',
+    ApiException(:final innerException) =>
+      '$error ${inFull(innerException)} ${error.stackTrace}',
+    DioException(error: final cause) => '$error ${inFull(cause)}',
+    _ => '$error',
+  };
+
+  group('a host that is not a valid URL:', () {
+    const rest = 'chago:kwong-pastry@edge/juad?token=char-siu';
+    for (final invalid in [
+      rest,
+      'edge',
+      'edge/juad',
+      '',
+      '/juad',
+      'http://',
+      'http:/$rest',
+      'http//$rest',
+      '://$rest',
+      '//$rest',
+      'ht tp://$rest',
+      'ftp://$rest',
+      'http://[$rest',
+      'http://chago:kwong-pastry@ed ge/juad?token=char-siu',
+      'http://chago:kwong-pastry@/juad?token=char-siu',
+      'http://chago:kwong-pastry@edge:chago/juad?token=char-siu',
+      'http://chago:kwong/-pastry@edge/juad?token=char-siu',
+      'http://chago:kwong-pastry%@edge/%zz?token=char-siu',
+    ]) {
+      for (final (name, use) in <(String, Future<Object?> Function())>[
+        for (final mode in FeatureHubUpdateMode.values)
+          for (final own in [
+            false,
+            if (mode != FeatureHubUpdateMode.streaming) true,
+          ])
+            (
+              '${own ? 'your own server' : 'FeatureHub'}, ${mode.name}',
+              () async {
+                final connection = FeatureHubConnection(
+                  host: own ? null : invalid,
+                  apiKey: own ? null : _apiKey,
+                  featuresUrl: own ? invalid : null,
+                  mode: mode,
+                  pollInterval: Duration.zero,
+                  reconnectPolicy: const ReconnectPolicy(
+                    delay: Duration(milliseconds: 1),
+                    maxAttempts: 1,
+                  ),
+                );
+                addTearDown(connection.close);
+                said.add(connection.sourceDescription);
+                return connection.startAndWait(
+                  const Duration(milliseconds: 150),
+                  context: context,
+                );
+              },
+            ),
+        for (final own in [false, true])
+          (
+            'a request made directly to ${own ? 'your own' : 'FeatureHub'}',
+            () async {
+              final repository = ClientFeatureRepository();
+              addTearDown(repository.shutdown);
+              context.applyTo(repository.clientContext);
+              repository.clientContext.build();
+              await (own
+                  ? FeatureSnapshotClient(invalid, repository).request()
+                  : FeatureHubRestClient(invalid, [
+                      _apiKey,
+                    ], repository).request());
+              return null;
+            },
+          ),
+        (
+          'an update',
+          () async {
+            final updater = FeatureHubFeatureUpdater(
+              host: invalid,
+              apiKey: _apiKey,
+            );
+            addTearDown(updater.close);
+            final result = await updater.update(
+              'tofu',
+              FeatureUpdate.lock(true),
+            );
+            said.add(inFull(result.error));
+            return result;
+          },
+        ),
+      ]) {
+        test('$invalid, $name', () async {
+          await runZoned(
+            () async {
+              try {
+                said.add('${await use()}');
+              } catch (e, s) {
+                said.add('${inFull(e)} $s');
+              }
+            },
+            zoneSpecification: ZoneSpecification(
+              print: (_, _, _, line) => said.add(line),
+            ),
+          );
+          expect(said, isNotEmpty);
+          nothingSecret();
+        });
+      }
+    }
+  });
 
   test('another library naming the URL when streaming', () async {
     final connection = FeatureHubConnection(

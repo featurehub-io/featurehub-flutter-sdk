@@ -1,0 +1,42 @@
+// The errors for a URL that is not valid do not have it, as it can have a key
+// (featurehub-protocol.yaml featurehub_edge.request_url.in_logs).
+@TestOn('vm')
+library;
+
+import 'package:featurehub_sse_client/featurehub_sse_client.dart';
+import 'package:test/test.dart';
+
+void main() {
+  const path = 'juad/features/fwend-key?xfeaturehub=lingling';
+  for (final url in [
+    'edge/$path',
+    '/$path',
+    '//edge/$path',
+    'http:/edge/$path',
+    'chago:kwong-pastry@edge/$path',
+    'http://[edge/$path',
+    'http://edge:kwong-pastry/$path',
+    'ftp://chago:kwong-pastry@edge/$path',
+  ]) {
+    for (final onListen in [true, false]) {
+      test('$url${onListen ? ', opened on listening' : ''}', () async {
+        Object? error;
+        try {
+          final events = await EventSource.connect(
+            url,
+            openOnlyOnFirstListener: onListen,
+            reconnectPolicy: const ReconnectPolicy(maxAttempts: 0),
+          );
+          await events.first;
+        } catch (e) {
+          error = e;
+        }
+        expect(error, isNotNull);
+        final source = error is FormatException ? error.source : null;
+        for (final secret in ['fwend-key', 'lingling', 'kwong-pastry']) {
+          expect('$error $source', isNot(contains(secret)));
+        }
+      });
+    }
+  }
+}

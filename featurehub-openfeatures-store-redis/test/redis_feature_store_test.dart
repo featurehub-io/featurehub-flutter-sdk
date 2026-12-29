@@ -1437,12 +1437,16 @@ void main() {
     for (final url in [
       'redis://chago:kwong-pastry@localhost:not-a-port',
       'http://chago:kwong-pastry@localhost:6379',
+      'chago:kwong-pastry@localhost:6379',
+      'redis://localhost/kwong-pastry@localhost:6379',
+      'redis://localhost:6379/kwong-pastry',
+      'redis://chago:kwong-pastry%ff@localhost:6379',
     ]) {
       expect(
         () => RedisFeatureStore.lazy(url),
         throwsA(
           isA<ArgumentError>().having(
-            (e) => '$e',
+            (e) => '$e ${e.invalidValue}',
             'text',
             allOf(contains('redis://'), isNot(contains('kwong-pastry'))),
           ),

@@ -44,6 +44,11 @@ attaches the store, and an unreachable Redis is logged and tried again.
 If Redis fails later, the store logs it and the provider carries on with the
 features it has. The connection is opened again when it is next needed.
 
+The store keeps the password and the features out of its own logs. If you give
+it your own `RedisCommands`, what that logs is up to you: the commands it sends
+can have the Redis password (`AUTH`) and the features' values, and an error
+from Redis can repeat them.
+
 **Only client-evaluated API keys** are supported: features FeatureHub has
 evaluated for one context must not be shared with others, so with a
 server-evaluated key the store logs an error and does nothing. Redis

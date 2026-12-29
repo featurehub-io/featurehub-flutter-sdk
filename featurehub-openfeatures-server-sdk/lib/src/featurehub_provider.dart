@@ -619,6 +619,19 @@ class FeatureHubProvider
   /// who the user is.
   bool _connected = false;
 
+  /// A connection the application gave, which has not been used yet, as the
+  /// context was another user's.
+  FeatureHubConnection? _given;
+
+  /// The connection in use: the one that has replaced this provider's, if the
+  /// application has made another for its [repository].
+  FeatureHubConnection? _current() {
+    final connection = _connection;
+    if (connection == null) return null;
+    return _connection =
+        FeatureHubConnection.openFor(connection.repository) ?? connection;
+  }
+
   /// Throws an [AnotherUserException] if [userkey] is not the user's this
   /// provider is for (any is, with features evaluated locally).
   void _checkUser(String? userkey, {bool userKnown = true}) {
@@ -628,7 +641,11 @@ class FeatureHubProvider
   }
 
   /// Connects, and waits for features. Called again while that is in
-  /// progress, it waits for the same connection rather than open another.
+  /// progress, it waits for the same connection rather than open another, and
+  /// once the provider is running it goes on with the one it has.
+  ///
+  /// With a server-evaluated key, a [context] with another user's
+  /// `targetingKey` is refused.
   @override
   Future<void> initializeProvider(
     EvaluationContext context, {
@@ -641,15 +658,34 @@ class FeatureHubProvider
   }
 
   Future<void> _initialize(EvaluationContext context) async {
+    if (_current() case final running? when _ready) {
+      return _initializeRunning(running, context);
+    }
+
     // check the context first, so nothing is started for an invalid one
     MappedContext? initialContext;
     if (!clientEvaluated) {
       try {
         initialContext = mapEvaluationContext(context.toProviderContext());
+        // a connection the application gave may be for a user already
+        final given = _given ??= _connectionFactory?.call(this);
+        final known = given?.repository.clientContext;
+        if (known != null && apiKey != null) _user.sameUserAs(known);
         // (often there is only a global context yet: the first resolution's
         // then says who the user is)
-        if (apiKey != null) {
-          _user.checkUser(initialContext.userkey, userKnown: false);
+        final userkey = initialContext.userkey;
+        final nobody = userkey == null || userkey.isEmpty;
+        final nothing = initialContext.attributes.isEmpty;
+        if (known != null &&
+            known.userKnown &&
+            nobody &&
+            (nothing || !known.anonymous)) {
+          // the context already built is the user's, not this one (but an
+          // anonymous user has no key, so any attributes are their new ones)
+          initialContext = null;
+        } else {
+          known?.checkUser(userkey, userKnown: false);
+          if (apiKey != null) _user.checkUser(userkey, userKnown: false);
         }
       } on InvalidContextException catch (e) {
         _emit(
@@ -665,8 +701,11 @@ class FeatureHubProvider
     final retained = readOnly ? _connection : null;
     // any other is replaced, along with what its stores follow
     if (_connection case final earlier? when !readOnly) await _abandon(earlier);
+    final given = _given;
+    _given = null;
     final connection =
         retained ??
+        given ??
         _connectionFactory?.call(this) ??
         FeatureHubConnection(
           host: host,
@@ -705,7 +744,9 @@ class FeatureHubProvider
               apiKey: apiKey,
               featuresUrl: featuresUrl,
               sendsContext: !clientEvaluated,
-              contextHeader: initialContext?.header,
+              contextHeader: initialContext != null
+                  ? initialContext.header
+                  : connection.repository.clientContext.generateHeader(),
               readOnly: readOnly,
             ),
           );
@@ -792,6 +833,26 @@ class FeatureHubProvider
       );
     }
 
+    _becomeReady(connection);
+  }
+
+  /// Initialized again while it is running, for a second OpenFeature domain
+  /// say: nothing is requested, and it goes on as it was. (A change of the
+  /// user's own context comes with their next resolution.)
+  void _initializeRunning(
+    FeatureHubConnection connection,
+    EvaluationContext context,
+  ) {
+    if (!clientEvaluated) {
+      try {
+        final mapped = mapEvaluationContext(context.toProviderContext());
+        final userkey = mapped.userkey;
+        if (userkey != null && userkey.isNotEmpty) _checkUser(userkey);
+      } on InvalidContextException catch (e) {
+        // (no event: it is as ready as it was)
+        throw ProviderException(e.message, code: ErrorCode.INVALID_CONTEXT);
+      }
+    }
     _becomeReady(connection);
   }
 
@@ -894,9 +955,11 @@ class FeatureHubProvider
     _lateReady = null;
     await _tracker?.cancel();
     _tracker = null;
-    final connection = _connection;
+    final connection = _current();
     _connection = null;
     await connection?.close();
+    await _given?.close();
+    _given = null;
     await _closeStores();
     for (final interceptor in interceptors) {
       interceptor.close();
@@ -944,7 +1007,7 @@ class FeatureHubProvider
     T defaultValue,
     Map<String, dynamic>? context,
   ) async {
-    final connection = _connection;
+    final connection = _current();
     final FeatureHubResolution<T> resolution;
 
     if (connection == null || !_ready) {
@@ -970,7 +1033,10 @@ class FeatureHubProvider
       try {
         final mapped = mapEvaluationContext(context);
         _checkUser(mapped.userkey);
-        await _refreshIfStale(connection);
+        // (another context is asked for itself, below)
+        if (connection.isCurrentContext(mapped)) {
+          await _refreshIfStale(connection);
+        }
         final evaluation = clientEvaluated
             ? connection.repository.evaluate(
                 flagKey,

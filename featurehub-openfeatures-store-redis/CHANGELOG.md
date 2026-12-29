@@ -37,7 +37,8 @@
 - What was last written, merged with other processes' changes, is what is written
   again if Redis loses it.
 - A store attached to one provider refuses another.
-- An invalid Redis URL is not repeated in the error, as it can have a password.
+- An invalid Redis URL is not repeated in the error, as it can have a password,
+  also when only its database or its percent-encoding is wrong.
 - A full set also removes a feature this process received but could not write, and
   another process stored since, and is written with the newer version of a
   feature this process holds, as the repository keeps it.

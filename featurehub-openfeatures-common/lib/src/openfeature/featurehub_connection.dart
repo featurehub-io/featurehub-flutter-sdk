@@ -96,6 +96,11 @@ class FeatureHubConnection {
   /// replaces.
   static final _open = Expando<FeatureHubConnection>();
 
+  /// The open connection of [repository], if it has one: the one that has
+  /// replaced any other made for it.
+  static FeatureHubConnection? openFor(ClientFeatureRepository repository) =>
+      _open[repository];
+
   /// The refreshes being waited for, which [close] ends.
   final _refreshes = <Completer<void>>{};
   DateTime? _contextChangedAt;
@@ -294,7 +299,8 @@ class FeatureHubConnection {
       _contextChangedAt = DateTime.now();
       repository.contextChanging();
     }
-    if (changed) _contextHeader = header;
+    // (without a [context], the one built before this is what is sent)
+    if (!clientEvaluated && !stored) _contextHeader = header;
     if (!clientEvaluated && context != null) {
       context.applyTo(repository.clientContext);
       _contextHeader = header;
@@ -322,12 +328,16 @@ class FeatureHubConnection {
   ///
   /// With a poll interval of zero it ends as soon as the only request has
   /// failed ([onlyRequestFailed]).
+  ///
+  /// If this has already started, a [context] that differs from the current
+  /// one changes it, as [setContext] does.
   Future<Readyness> startAndWait(
     Duration timeout, {
     MappedContext? context,
     bool userKnown = true,
     MappedContext? storedContext,
   }) async {
+    if (_started && context != null) return setContext(context, timeout);
     final watch = Stopwatch()..start();
     final started = start(
       context: context,
@@ -446,6 +456,11 @@ class FeatureHubConnection {
   /// or null if there is none.
   DateTime? get contextChangeStartedAt =>
       contextChangePending ? _contextChangedAt : null;
+
+  /// Whether [context] is the one last asked for: any other makes a request
+  /// of its own ([setContext]).
+  bool isCurrentContext(MappedContext context) =>
+      clientEvaluated || context.header == _contextHeader;
 
   /// Server-evaluated keys: fetches the features for [context] (if it differs
   /// from the current one) and waits, for at most [timeout], for them.

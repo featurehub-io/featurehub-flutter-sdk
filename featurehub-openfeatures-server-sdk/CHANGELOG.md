@@ -107,3 +107,12 @@
 - With a server-evaluated key, a provider that failed to initialize and is
   initialized again is still for the same one user: another user's context, or
   one with no user key, is refused with `INVALID_CONTEXT`.
+- A provider given a connection whose context is already built is for that user
+  from the start. If they are anonymous, a context with attributes and no user
+  key is their new one.
+- A provider carries on with a connection that replaces its own, made with its
+  `repository`.
+- With passive polling, a resolution that changes the context makes one request:
+  the features for the context before it are not refreshed first.
+- Initializing a running provider again, also a stale one, keeps its connection
+  and features, and makes no request.

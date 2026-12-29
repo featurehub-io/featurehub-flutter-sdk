@@ -188,8 +188,8 @@ the UI rebuilds from the new values.
 | `catchAndReleaseMode` | false | hold feature updates back until `release()` is called; takes effect once the initial features have arrived, so it can be set at creation. Released changes are announced as configuration changed events (see [Catch and release](#catch-and-release)) |
 | `requestTimeout` | none | how long a polling request may take, or how long a streaming connection attempt waits for the stream to open (an attempt that times out is retried under `reconnectPolicy`) |
 | `headers` | none | sent with every request: FeatureHub polling and streaming (not in browsers, whose `EventSource` cannot send headers) and `featuresUrl`; for a gateway, extra authentication or tracing |
-| `dio` | created | the `Dio` for polling, e.g. one configured with a proxy |
-| `httpClient` | created | the `http.Client` for streaming on Android and iOS, e.g. one configured with a proxy |
+| `dio` | created | the `Dio` for polling, e.g. one configured with a proxy; what its own interceptors log is up to you, and can have the API key and the user's context |
+| `httpClient` | created | the `http.Client` for streaming on Android and iOS, e.g. one configured with a proxy; as with `dio`, what it logs is up to you |
 | `transportFactory` | none | your own transport (WebSockets, another SSE client, ...) in place of the built-in ones |
 | `featuresUrl`, `sendContext` | none, true | poll your own server instead of FeatureHub (see above) |
 

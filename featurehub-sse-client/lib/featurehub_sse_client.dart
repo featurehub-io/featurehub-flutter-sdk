@@ -236,7 +236,13 @@ class EventSource extends Stream<Event> {
     Duration? readTimeout,
   }) async {
     // parameter initialization
-    final uri = url is Uri ? url : Uri.parse(url as String);
+    final Uri uri;
+    try {
+      uri = url is Uri ? url : Uri.parse(url as String);
+    } on FormatException catch (e) {
+      // (without the URL, as it can have a key)
+      throw FormatException(_safe(e.message));
+    }
     client = client ?? createHttpClient(connectTimeout: connectTimeout);
     lastEventId = lastEventId ?? "";
     body = body ?? "";
@@ -666,11 +672,29 @@ MediaType _contentTypeForHeaders(Map<String, String> headers) {
 
 /// [error] as text, with only the scheme and host of any URL in it: the rest
 /// can have a password, a key or a token.
-String _describe(Object error) =>
-    (error is http.ClientException
-            ? 'ClientException: ${error.message}'
-            : '$error')
-        .replaceAllMapped(
-          RegExp(r'''([A-Za-z][A-Za-z0-9+.\-]*://)([^\s"'<>/?#]*)[^\s"'<>]*'''),
-          (m) => '${m[1]}${m[2]!.substring(m[2]!.lastIndexOf('@') + 1)}',
-        );
+String _describe(Object error) => _safe(switch (error) {
+  http.ClientException(:final message) => 'ClientException: $message',
+  // (its text quotes part of the source)
+  FormatException(:final message) => 'FormatException: $message',
+  _ => '$error',
+});
+
+String _safe(String text) =>
+    text.replaceAllMapped(RegExp(r'''[^\s"'<>]+'''), (m) {
+      final word = m[0]!;
+      final url = _url.firstMatch(word);
+      if (url != null) {
+        final host = url[2]!.substring(url[2]!.lastIndexOf('@') + 1);
+        return '${word.substring(0, url.start)}${url[1]}'
+            '${host.replaceFirst(_notAPort, ':...')}';
+      }
+      // one with no scheme or host, which is not valid
+      return word.contains(_mayBeUrl) ? '...' : word;
+    });
+
+final _url = RegExp(r'([A-Za-z][A-Za-z0-9+.\-]*://)([^/?#]*).*');
+
+/// A port that is not a number, which may be a password without its `@`.
+final _notAPort = RegExp(r':(?!\d*$)[^\]]*$');
+
+final _mayBeUrl = RegExp(r'@|/.*/|\?.');
