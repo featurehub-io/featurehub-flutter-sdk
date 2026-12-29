@@ -10,6 +10,10 @@
   enforced: another user's context is an error (`invalidContext`), and no flags
   are served until the first user's is given again. Create a new provider for
   another user.
+- A provider given a connection whose context is already built is for that user
+  from the start, and does not take the features held for another context.
+- A provider carries on with a connection that replaces its own, made with its
+  `repository`.
 - A poll interval of 0 polls once; any other must be at least 5 seconds.
 - A `readTimeout` option for streaming connections (`dart:io` only).
 - Initialisation succeeds with readiness Stale only when the source has

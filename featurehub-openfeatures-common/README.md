@@ -164,7 +164,9 @@ To change how the features are fetched, from streaming to polling say, make
 another `FeatureHubConnection` with the same `repository`, and `start` it. It
 replaces the one before, which is closed if it was still open, and nothing
 that one still brings is used. With a server-evaluated key it is for the same
-one user, and fetches the features for the context they have now.
+one user, and fetches the features for the context they have now. An
+OpenFeature provider carries on with a connection made for its own
+`repository`, and closes it when it is shut down.
 
 Only that makes a new connection. Once a connection is closed, reading a
 feature, calling `refreshIfStale` or changing the context connects to nothing:
@@ -254,6 +256,14 @@ FeatureHubProvider(
 Proxy credentials belong on the `HttpClient`, as above, because headers go
 to the server rather than to the proxy. `connectTimeout` only applies to
 clients the SDK creates, so set it on your own clients if you need it.
+
+The SDK keeps API keys, URLs' queries and users' contexts out of its own logs.
+What your own clients log is up to you: an interceptor that logs requests
+(Dio's `LogInterceptor`, say), or an `http.Client` that does, can write the
+full URL, which has the API key, the headers, which have the user's context
+and any of your own, and the features. Leave them out of what it logs. The same
+goes for what an error reporter records of your clients, such as the request
+held by a `DioException` your interceptor is given.
 
 ## Transports
 

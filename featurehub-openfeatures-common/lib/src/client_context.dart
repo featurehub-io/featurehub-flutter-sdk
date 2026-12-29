@@ -55,6 +55,19 @@ class ClientContext implements StrategyContext {
     _user = userkey;
   }
 
+  /// Whether this is restricted to one user ([restrictToOneUser]), and a
+  /// context has said who that is.
+  bool get userKnown => _userKnown;
+
+  /// Whether that user ([userKnown]) is anonymous: they have no user key.
+  bool get anonymous => _userKnown && _user == null;
+
+  /// Is for the same one user as [other], if that is known ([userKnown]).
+  /// Throws an [AnotherUserException] if this is another user's already.
+  void sameUserAs(ClientContext other) {
+    if (other._userKnown) checkUser(other._user);
+  }
+
   /// Allows to set User Key context when using rollout strategy with User Key rule.
   /// userKey can be anything that identifies your user, e.g userId, email, etc.
   /// @param userKey

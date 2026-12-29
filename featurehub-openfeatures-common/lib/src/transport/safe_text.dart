@@ -13,14 +13,32 @@ import 'package:openapi_dart_common/openapi.dart' show ApiException;
 
 final _url = RegExp(r'''[A-Za-z][A-Za-z0-9+.\-]*://[^\s"'<>]*''');
 
+final _word = RegExp(r'''[^\s"'<>]+''');
+
+/// Whether a [word] may be a URL without a scheme, as a host given without its
+/// `https://` makes: it has a query, a user or a FeatureHub path.
+bool _isUrlWithoutScheme(String word) =>
+    word.contains('@') ||
+    word.contains('/features/') ||
+    word.indexOf('?') < word.length - 1 && word.contains('?');
+
+/// A port that is not a number, which may be a password without its `@`.
+final _notAPort = RegExp(r':(?!\d*$)[^\]]*$');
+
 /// What follows `/features/` in a FeatureHub URL is the API key.
 final _afterFeatures = RegExp(r'/features/.*$');
 
 /// [url] without its user and password, query and fragment, or anything after
-/// `/features/` (an API key, in a FeatureHub URL).
+/// `/features/` (an API key, in a FeatureHub URL). Of one with no scheme, which
+/// is not valid, only what comes before its path.
 String safeUrl(String url) {
   final scheme = url.indexOf('://');
-  if (scheme < 0) return url.split(RegExp('[?#]')).first;
+  if (scheme < 0) {
+    // (where its user and password end cannot be told)
+    if (url.contains('@')) return '...';
+    final end = url.indexOf(RegExp('[/?#]'));
+    return end < 0 ? url : '${url.substring(0, end)}/...';
+  }
   final start = scheme + 3;
   var end = url.indexOf(RegExp('[/?#]'), start);
   if (end < 0) end = url.length;
@@ -32,13 +50,19 @@ String safeUrl(String url) {
   }
   final path = rest.split(RegExp('[?#]')).first;
   return '${url.substring(0, start)}'
-      '${authority.substring(authority.lastIndexOf('@') + 1)}'
+      '${authority.substring(authority.lastIndexOf('@') + 1).replaceFirst(_notAPort, ':...')}'
       '${path.replaceFirst(_afterFeatures, '/features/...')}';
 }
 
 /// [text] with every URL in it made safe (see [safeUrl]).
-String safeText(String text) =>
-    text.replaceAllMapped(_url, (m) => safeUrl(m[0]!));
+String safeText(String text) => text.splitMapJoin(
+  _url,
+  onMatch: (m) => safeUrl(m[0]!),
+  onNonMatch: (rest) => rest.replaceAllMapped(
+    _word,
+    (m) => _isUrlWithoutScheme(m[0]!) ? safeUrl(m[0]!) : m[0]!,
+  ),
+);
 
 final _plainKey = RegExp(r'^[A-Za-z0-9_.\-]+$');
 

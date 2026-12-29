@@ -239,6 +239,26 @@ void main() {
     });
   }
 
+  for (final status in [503, 403]) {
+    test('a plan changed while there is no connection is not ready if its '
+        'request gets a $status', () async {
+      final first = connect();
+      await first.startAndWait(_wait, context: _plan('free'));
+      await first.close();
+      repo.clientContext.attr('plan', 'paid').build();
+
+      hold = true;
+      final second = connect(interval: Duration.zero);
+      final ready = second.startAndWait(_wait);
+      await until(() => requests.length == 2);
+      expect(contextOf(requests[1]), contains('paid'));
+      requests[1].response.statusCode = status;
+      await requests[1].response.close();
+      expect(await ready, Readyness.Stale);
+      expect(second.contextChangePending || second.contextUnavailable, true);
+    });
+  }
+
   test('one replaced while open stops polling', () async {
     final transports = [_Counting(), _Counting()];
     final [first, second] = [
