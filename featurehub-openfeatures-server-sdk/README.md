@@ -190,6 +190,11 @@ process must keep that store up to date. See the
   so a flag read without one before the user is known makes the provider the
   anonymous user's: give every resolution the user's `targetingKey`.
 
+  It stays that user's if it fails to initialize and you initialize it again.
+  Once the user is known, give their `targetingKey` when you do: a context
+  without one, as OpenFeature's global context often is, fails with
+  `INVALID_CONTEXT`, as another user's does. Or create a new provider.
+
   If that one user's own attributes change, the bundle is fetched again
   for the new context. The resolution that changes it, and every resolution after it
   whatever its context, waits for the new bundle: resolutions are made one

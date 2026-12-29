@@ -22,12 +22,13 @@ OpenFeature providers for Dart.
 * A store that is already attached to another repository throws from `attach`, and a provider only closes the stores that
   attached to it
 * A streaming host that is not a valid URL is logged and fails the connection, rather than being an uncaught error
-* A `FeatureHubConnection` made with the `repository` of one that has been closed replaces it, for the same one user if the
-  key is server-evaluated: another user is refused, also while it is closed. Its first request has the context the user
-  has now, and the features held are not taken for those of a context that changed in between. Nothing the closed one
-  still brings is used. `ClientFeatureRepository.sourceContext` is the context of the features held, and
-  `FeatureHubRestClient` and `FeatureSnapshotClient` have a `close()`
+* A `FeatureHubConnection` made with the `repository` of another replaces it, and closes it if it is still open. With a
+  server-evaluated key it is for the same one user: another user is refused, also while there is no connection. Its
+  first request has the context the user has now, and the features held are not taken for those of a context that
+  changed in between. Nothing the closed one still brings is used. `ClientFeatureRepository.sourceContext` is the
+  context of the features held, and `FeatureHubRestClient` and `FeatureSnapshotClient` have a `close()`
 * No error quotes a `Content-Type`, or an answer that is not in FeatureHub's format
+* Reading a flag, or a wait that timed out, leaves nothing in memory until the connection closes
 * Every request to FeatureHub Edge carries `sdk_version=2` (`edgeSdkVersion`), the protocol generation, and the SDK's
   query parameters come in a fixed order so equal requests have equal URLs for a cache in front of Edge: polling sends
   `apiKey`, `contextSha`, `sdk_version`; streaming sends `contextSha` (the context's sha256, or `0`) then
