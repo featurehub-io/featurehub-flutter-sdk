@@ -203,6 +203,16 @@ void main() {
     for (final invalid in [
       rest,
       'edge',
+      // a password without its @ and host name, read as the port
+      // (nothing tells its user from a host)
+      'http://juad:kwong-pastry/juad?token=char-siu',
+      'http://juad:kwong-pastry/juad',
+      'http://juad:kwong-pastry',
+      'http://juad:4kwong-pastry/juad',
+      'juad:kwong-pastry/juad?token=char-siu',
+      'juad:kwong-pastry/juad',
+      'juad:kwong-pastry',
+      'chago:kwong-pastry@edge',
       'edge/juad',
       '',
       '/juad',

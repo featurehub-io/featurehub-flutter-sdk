@@ -37,7 +37,11 @@ String safeUrl(String url) {
     // (where its user and password end cannot be told)
     if (url.contains('@')) return '...';
     final end = url.indexOf(RegExp('[/?#]'));
-    return end < 0 ? url : '${url.substring(0, end)}/...';
+    final host = (end < 0 ? url : url.substring(0, end)).replaceFirst(
+      _notAPort,
+      ':...',
+    );
+    return end < 0 ? host : '$host/...';
   }
   final start = scheme + 3;
   var end = url.indexOf(RegExp('[/?#]'), start);

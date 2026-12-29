@@ -3,6 +3,7 @@
 // providers.context_change.single_context.one_user_enforced
 // .known_before_initialisation and .already_running; conformance
 // user-known-before-initialisation, already-running).
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -31,16 +32,21 @@ void main() {
   /// The status the server answers with: null for no answer.
   late int? Function(String? context) status;
 
+  /// What each answer waits for.
+  late Future<void> answer;
+
   setUp(() async {
     contexts = [];
     status = (_) => 200;
+    answer = Future.value();
     server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
     addTearDown(() => server.close(force: true));
-    server.listen((request) {
+    server.listen((request) async {
       final context = request.headers.value('x-featurehub');
       contexts.add(context);
       final code = status(context);
       if (code == null) return;
+      await answer;
       final paid = context?.contains('paid') ?? false;
       request.response.statusCode = code;
       request.response.write(
@@ -272,40 +278,72 @@ void main() {
     setUp(enablePollingTestMode);
     const interval = Duration(milliseconds: 50);
 
-    for (final state in ['open', 'closed', 'stopped for good']) {
-      test('initializing it asks for nothing ($state)', () async {
-        final connection = FeatureHubConnection(
-          host: 'http://127.0.0.1:${server.port}',
-          apiKey: _key,
-          mode: FeatureHubUpdateMode.passivePolling,
-          pollInterval: interval,
-        );
-        if (state == 'stopped for good') status = (_) => 236;
-        final provider = create(given: connection, interval: interval);
-        await provider.initializeProvider(_context('ling', 'free'));
-        if (state == 'closed') await connection.close();
-        await Future<void>.delayed(interval * 3);
+    for (final apiKey in [_key, '$_key*1']) {
+      final local = apiKey != _key;
+      for (final late in [false, true]) {
+        for (final state in ['open', 'closed', 'stopped for good']) {
+          test('initializing it asks for nothing ($state'
+              '${late ? ', its features late' : ''}'
+              '${local ? ', client-evaluated' : ''})', () async {
+            final connection = FeatureHubConnection(
+              host: 'http://127.0.0.1:${server.port}',
+              apiKey: apiKey,
+              mode: FeatureHubUpdateMode.passivePolling,
+              pollInterval: interval,
+            );
+            if (state == 'stopped for good') status = (_) => 236;
+            final provider = create(
+              given: connection,
+              apiKey: apiKey,
+              interval: interval,
+              wait: late ? _short : _wait,
+            );
+            final answering = Completer<void>();
+            if (late) {
+              answer = answering.future;
+              await expectLater(
+                provider.initializeProvider(_context('ling', 'free')),
+                fails(ErrorCode.GENERAL),
+              );
+              final ready = provider.providerEvents.firstWhere(
+                (e) => e.type == ProviderLifecycleEventType.PROVIDER_READY,
+              );
+              answering.complete();
+              await ready.timeout(_wait);
+            } else {
+              await provider.initializeProvider(_context('ling', 'free'));
+            }
+            if (state == 'closed') await connection.close();
+            await Future<void>.delayed(interval * 3);
 
-        await provider.initializeProvider(_context(null));
-        await provider.initializeProvider(_context('ling', 'free'));
-        await expectLater(
-          provider.initializeProvider(_context('orm', 'free')),
-          fails(ErrorCode.INVALID_CONTEXT),
-        );
-        if (state == 'open') {
-          await provider.initializeProvider(_context('ling', 'paid'));
+            await provider.initializeProvider(_context(null));
+            await provider.initializeProvider(_context('ling', 'free'));
+            if (local) {
+              // (evaluated here: a context is only a flag read's own)
+              await provider.initializeProvider(_context('ling', 'paid'));
+              await provider.initializeProvider(_context('orm', 'free'));
+            } else {
+              await expectLater(
+                provider.initializeProvider(_context('orm', 'free')),
+                fails(ErrorCode.INVALID_CONTEXT),
+              );
+              if (state == 'open') {
+                await provider.initializeProvider(_context('ling', 'paid'));
+              }
+            }
+            await Future<void>.delayed(interval);
+            expect(contexts, hasLength(1));
+            expect(provider.repository, same(connection.repository));
+            if (state == 'open' && !local) {
+              expect(await resolve(provider, 'ling', 'paid'), 'mapo');
+              expect(contexts.skip(1), ['plan=paid,userkey=ling']);
+            } else {
+              expect(await resolve(provider, 'ling'), 'plain');
+              expect(contexts, hasLength(state == 'open' ? 2 : 1));
+            }
+          });
         }
-        await Future<void>.delayed(interval);
-        expect(contexts, hasLength(1));
-        expect(provider.repository, same(connection.repository));
-        if (state == 'open') {
-          expect(await resolve(provider, 'ling', 'paid'), 'mapo');
-          expect(contexts.skip(1), ['plan=paid,userkey=ling']);
-        } else {
-          expect(await resolve(provider, 'ling'), 'plain');
-          expect(contexts, hasLength(1));
-        }
-      });
+      }
     }
   });
 
