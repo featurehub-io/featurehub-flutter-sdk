@@ -697,4 +697,5 @@ final _url = RegExp(r'([A-Za-z][A-Za-z0-9+.\-]*://)([^/?#]*).*');
 /// A port that is not a number, which may be a password without its `@`.
 final _notAPort = RegExp(r':(?!\d*$)[^\]]*$');
 
-final _mayBeUrl = RegExp(r'@|/.*/|\?.');
+/// (the last is a host and what is not a port, perhaps a user and password)
+final _mayBeUrl = RegExp(r'@|/.*/|\?.|^[\w.\-]+:(?!\d*\W*$)');

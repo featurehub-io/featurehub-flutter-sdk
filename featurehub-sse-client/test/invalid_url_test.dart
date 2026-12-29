@@ -16,6 +16,9 @@ void main() {
     'chago:kwong-pastry@edge/$path',
     'http://[edge/$path',
     'http://edge:kwong-pastry/$path',
+    'edge:kwong-pastry/$path',
+    'edge:kwong-pastry',
+    'http://edge:kwong-pastry',
     'ftp://chago:kwong-pastry@edge/$path',
   ]) {
     for (final onListen in [true, false]) {
