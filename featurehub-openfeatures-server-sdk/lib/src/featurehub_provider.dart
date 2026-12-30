@@ -923,6 +923,10 @@ class FeatureHubProvider
         'FeatureHub features changed',
         flagsChanged: keys,
       ),
+      onReady: () => _emit(
+        ProviderLifecycleEventType.PROVIDER_READY,
+        'FeatureHub is ready again, with another connection',
+      ),
     );
   }
 

@@ -103,7 +103,7 @@ await api.setProviderAndWait(
 - `headers` are sent with each request, for example for authentication.
   A 4xx response other than 429 is treated as a rejection, and
   polling stops: before any features the provider fails to initialize
-  (`providerFatal`), after them it reports `stale` for good.
+  (`providerFatal`), after them it reports `stale`.
 - With `sendContext: false` no context is sent. The server must then serve
   the features with their strategies when there is no context (on a Dart
   server, `FeatureSnapshotStore.featureSnapshot(includeStrategies: true)`),
@@ -125,11 +125,13 @@ FeatureHub rejects the key before any features. A lost connection that is
 being re-established is not reported: the provider stays ready. Any permanent
 stop after features have arrived (a rejection, a browser connection error, or
 a stale FeatureHub environment: `236` when polling, `edge.stale` when
-streaming) is reported as `stale`, once and for good; flags keep resolving
+streaming) is reported as `stale`, once; flags keep resolving
 from the last features. With a server-evaluated key (or `sendContext`) those
 features belong to one context: after a context change to another, flags
 return their default value with `providerNotReady`, as that context's
-features can no longer be fetched; changing back resolves them again.
+features can no longer be fetched; changing back resolves them again. Only
+[another connection in its place](../featurehub-openfeatures-common/README.md#replacing-a-connection)
+ends this: `ready` is reported again once its features arrive.
 
 ## Catch and release
 

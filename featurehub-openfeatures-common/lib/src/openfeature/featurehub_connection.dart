@@ -226,6 +226,13 @@ class FeatureHubConnection {
     }).ignore();
     if (_connected[this.repository] ?? false) {
       this.repository.connectionReplaced();
+      // the user's context may have changed since: the features held are then
+      // not the ones this will bring
+      if (_contextSet &&
+          this.repository.clientContext.generateHeader() != _heldHeader) {
+        _contextChangedAt = DateTime.now();
+        this.repository.contextChanging();
+      }
     }
     _connected[this.repository] = true;
     _open[this.repository] = this;
@@ -365,9 +372,13 @@ class FeatureHubConnection {
     }
     var left = timeout - watch.elapsed;
     if (left.isNegative) left = Duration.zero;
-    final arrived = contextChangePending
-        ? _contextArrived(left)
-        : waitForReady(left);
+    // (Stale, but not for good: those held are from before the last connection
+    // stopped, or another context's, and this one's are on their way)
+    final awaited =
+        repository.readyness == Readyness.Stale &&
+        !connectionFailed &&
+        !environmentStale;
+    final arrived = awaited ? _contextArrived(left) : waitForReady(left);
     return _untilOnlyRequestFails(arrived);
   }
 
@@ -447,6 +458,7 @@ class FeatureHubConnection {
   /// more can be fetched (see [contextUnavailable]).
   bool get contextChangePending =>
       !clientEvaluated &&
+      repository.contextChangeInProgress &&
       repository.readyness == Readyness.Stale &&
       !repository.connectionFailed &&
       !repository.environmentStale;
@@ -517,6 +529,9 @@ class FeatureHubConnection {
     _contextSet = true;
     if (repository.connectionFailed || repository.environmentStale) {
       _contextHeader = header;
+      // (a connection that replaces this one asks for it)
+      context.applyTo(repository.clientContext);
+      repository.clientContext.build(userKnown: userKnown);
       return repository.readyness;
     }
 

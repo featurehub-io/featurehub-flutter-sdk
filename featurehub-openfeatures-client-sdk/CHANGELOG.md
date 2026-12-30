@@ -16,6 +16,8 @@
   `repository`.
 - A poll interval of 0 polls once; any other must be at least 5 seconds.
 - A `readTimeout` option for streaming connections (`dart:io` only).
+- A provider that is stale, as its source stopped for good, reports `ready`
+  again once another connection has replaced that one and its features arrive.
 - Initialisation succeeds with readiness Stale only when the source has
   stopped for good (READY, then STALE); Stale only because a context change is
   in progress is a timeout (ERROR, GENERAL).

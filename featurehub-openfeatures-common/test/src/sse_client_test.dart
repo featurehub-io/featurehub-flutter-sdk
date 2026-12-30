@@ -26,6 +26,9 @@ class _MockRepository extends Mock implements ClientFeatureRepository {
 
   @override
   bool get connectionFailed => failed;
+
+  @override
+  bool get environmentStale => false;
 }
 
 class SseClientTest extends EventSourceRepositoryListener {

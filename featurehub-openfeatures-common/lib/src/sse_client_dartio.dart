@@ -120,10 +120,18 @@ class EventSourceRepositoryListener {
 
     if (!_initialized) {
       _initialized = true;
+      var first = true;
       await _repository.clientContext.registerChangeHandler((header) async {
         _xFeaturehubHeader = header;
+        final starting = first;
+        first = false;
         // closed for good: a context change must not reconnect
         if (_closed) return;
+        // nor once the source has stopped for good
+        if (!starting &&
+            (_repository.connectionFailed || _repository.environmentStale)) {
+          return;
+        }
         // the header is sent when connecting, so a context change needs a
         // new connection
         // ignore: unawaited_futures

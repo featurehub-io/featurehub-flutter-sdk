@@ -21,6 +21,8 @@
   and `FEATUREHUB_SSE_BACKOFF_MULTIPLIER`. Every duration is one number and a
   unit (`ms`, `s`, `m`, `h`); an invalid value is an `ArgumentError`.
 - A `readTimeout` option for streaming connections.
+- A provider that is stale, as its source stopped for good, reports `PROVIDER_READY`
+  again once another connection has replaced that one and its features arrive.
 - Initialisation succeeds with readiness Stale only when the source has
   stopped for good (READY, then STALE); Stale only because a context change is
   in progress is a timeout (ERROR, GENERAL).
