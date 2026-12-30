@@ -96,6 +96,9 @@ class FeatureHubConnection {
   /// replaces.
   static final _open = Expando<FeatureHubConnection>();
 
+  /// The repositories that have had a connection, open or closed.
+  static final _connected = Expando<bool>();
+
   /// The open connection of [repository], if it has one: the one that has
   /// replaced any other made for it.
   static FeatureHubConnection? openFor(ClientFeatureRepository repository) =>
@@ -221,6 +224,10 @@ class FeatureHubConnection {
     _open[this.repository]?.close().catchError((Object e, StackTrace s) {
       _log.warning('A connection failed to close', safeError(e), s);
     }).ignore();
+    if (_connected[this.repository] ?? false) {
+      this.repository.connectionReplaced();
+    }
+    _connected[this.repository] = true;
     _open[this.repository] = this;
   }
 
@@ -337,7 +344,10 @@ class FeatureHubConnection {
     bool userKnown = true,
     MappedContext? storedContext,
   }) async {
-    if (_started && context != null) return setContext(context, timeout);
+    // (a client-evaluated key's contexts change nothing here: it waits, below)
+    if (_started && context != null && !clientEvaluated) {
+      return setContext(context, timeout, userKnown: userKnown);
+    }
     final watch = Stopwatch()..start();
     final started = start(
       context: context,
@@ -490,13 +500,17 @@ class FeatureHubConnection {
   /// [ClientFeatureRepository.environmentStale]) nothing can be fetched: it
   /// only records the context, and the last features are kept for the
   /// context they belong to ([contextUnavailable] for any other).
+  ///
+  /// [userKnown] is as for [start]: false if a [context] with no user key does
+  /// not say that the user is anonymous.
   Future<Readyness> setContext(
     MappedContext context,
     Duration timeout, {
     bool askAgain = true,
+    bool userKnown = true,
   }) async {
     if (clientEvaluated) return repository.readyness;
-    repository.clientContext.checkUser(context.userkey);
+    repository.clientContext.checkUser(context.userkey, userKnown: userKnown);
     final header = context.header;
     _noteHeld();
     final given = _started || _contextSet;
@@ -525,7 +539,7 @@ class FeatureHubConnection {
     final refreshed = _contextArrived(timeout);
 
     context.applyTo(repository.clientContext);
-    repository.clientContext.build();
+    repository.clientContext.build(userKnown: userKnown);
     return _askForContext(refreshed);
   }
 

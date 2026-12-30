@@ -24,6 +24,13 @@ void main() {
     'http:/chago:kwong-pastry@edge',
     'http:chago:kwong-pastry@edge',
     'http:edge:kwong-pastry',
+    'http://edge:1/kwong-pastry?x@edge',
+    'http://edge:1/kwong-pastry#x@edge',
+    'http://edge:1/kwong-pastry%40edge',
+    'edge://kwong-pastry/$path',
+    'edge://kwong-pastry',
+    '//kwong-pastry/$path',
+    '//kwong-pastry',
     'http:/edge:kwong-pastry',
     'ftp://chago:kwong-pastry@edge/$path',
   ]) {

@@ -25,38 +25,25 @@ bool _isUrlWithoutScheme(String word) =>
 /// A port that is not a number, which may be a password without its `@`.
 final _notAPort = RegExp(r':(?!\d*$)[^\]]*$');
 
-/// What follows `/features/` in a FeatureHub URL is the API key.
-final _afterFeatures = RegExp(r'/features/.*$');
-
-/// [url] without its user and password, query and fragment, or anything after
-/// `/features/` (an API key, in a FeatureHub URL). Of one with no scheme, which
-/// is not valid, only what comes before its path.
+/// Only the scheme, host and port of [url]: any other part can have a password
+/// with a `/`, `?` or `#` in it, even once the rest of the URL has gone. Of one
+/// with no scheme, which is not valid, only what comes before its path; and
+/// nothing of one that is not http or https, as its host may be a password.
 String safeUrl(String url) {
   final scheme = url.indexOf('://');
-  if (scheme < 0) {
-    // (where its user and password end cannot be told)
-    if (url.contains('@')) return '...';
-    final end = url.indexOf(RegExp('[/?#]'));
-    final host = (end < 0 ? url : url.substring(0, end)).replaceFirst(
-      _notAPort,
-      ':...',
-    );
-    return end < 0 ? host : '$host/...';
-  }
-  final start = scheme + 3;
+  // (where its user and password end cannot be told)
+  if (scheme < 0 && url.contains('@')) return '...';
+  if (scheme >= 0 && !_http.hasMatch(url)) return '...';
+  final start = scheme < 0 ? 0 : scheme + 3;
   var end = url.indexOf(RegExp('[/?#]'), start);
   if (end < 0) end = url.length;
   final authority = url.substring(start, end);
-  // (a password with a / or ? in it, which is not a valid URL)
-  final rest = url.substring(end);
-  if (!authority.contains('@') && rest.contains('@')) {
-    return '${url.substring(0, start)}...';
-  }
-  final path = rest.split(RegExp('[?#]')).first;
   return '${url.substring(0, start)}'
       '${authority.substring(authority.lastIndexOf('@') + 1).replaceFirst(_notAPort, ':...')}'
-      '${path.replaceFirst(_afterFeatures, '/features/...')}';
+      '${end < url.length ? '/...' : ''}';
 }
+
+final _http = RegExp('^https?://', caseSensitive: false);
 
 /// [text] with every URL in it made safe (see [safeUrl]).
 String safeText(String text) => text.splitMapJoin(

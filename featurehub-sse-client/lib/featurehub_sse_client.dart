@@ -684,6 +684,8 @@ String _safe(String text) =>
       final word = m[0]!;
       final url = _url.firstMatch(word);
       if (url != null) {
+        // (the host of any other may be a password)
+        if (!_http.hasMatch(url[1]!)) return '...';
         final host = url[2]!.substring(url[2]!.lastIndexOf('@') + 1);
         return '${word.substring(0, url.start)}${url[1]}'
             '${host.replaceFirst(_notAPort, ':...')}';
@@ -693,6 +695,8 @@ String _safe(String text) =>
     });
 
 final _url = RegExp(r'([A-Za-z][A-Za-z0-9+.\-]*://)([^/?#]*).*');
+
+final _http = RegExp(r'^https?://$', caseSensitive: false);
 
 /// A port that is not a number, which may be a password without its `@`.
 final _notAPort = RegExp(r':(?!\d*$)[^\]]*$');

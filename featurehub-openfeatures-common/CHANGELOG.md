@@ -14,8 +14,8 @@ OpenFeature providers for Dart.
 * `decodeFeatureStates`, for stores, skips entries that are not valid features, and throws if none of them is
 * A cancelled `ProviderStateTracker` reports nothing more, even if `cancel()` is not awaited
 * No log, error or event message has a URL's query, user and password, or an API key: they can hold the user's context
-  and tokens. `safeError` gives an error as text that is safe to log. Of the features received, only their
-  number, or their keys and versions, are logged
+  and tokens. Only a URL's scheme, host and port are given. `safeError` gives an error as text that is safe to log. Of
+  the features received, only their number, or their keys and versions, are logged
 * While anything waits for features, passive polling asks again after a failed request, at most once an interval
   (FeatureHub's own, if it gives one), and closing the connection ends the wait. With an interval of 0 initialisation,
   a flag being resolved and `setContext` stop waiting once the request has failed
@@ -25,8 +25,9 @@ OpenFeature providers for Dart.
 * A `FeatureHubConnection` made with the `repository` of another replaces it, and closes it if it is still open. With a
   server-evaluated key it is for the same one user: another user is refused, also while there is no connection. Its
   first request has the context the user has now, and the features held are not taken for those of a context that
-  changed in between. Nothing the closed one still brings is used. `ClientFeatureRepository.sourceContext` is the
-  context of the features held, and `FeatureHubRestClient` and `FeatureSnapshotClient` have a `close()`
+  changed in between. Nothing the closed one still brings is used, nor any update of
+  its that catch and release mode held back. `ClientFeatureRepository.sourceContext` is the context of the features
+  held, and `FeatureHubRestClient` and `FeatureSnapshotClient` have a `close()`
 * `startAndWait` with another context, on a connection that has already started, changes the context rather than ignoring
   it. A connection started without a context has the one already built
 * A host that is not a valid URL, one without its `https://` say, is kept out of logs and errors with the API key and
