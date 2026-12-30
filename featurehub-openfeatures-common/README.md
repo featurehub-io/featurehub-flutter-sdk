@@ -668,6 +668,10 @@ enum Readyness {
 }
 ```
 
+`Stale` means there are features to use. The first response can hold features and also say that no more will come, and
+readiness is then `Stale` straight away, so code waiting for the first features should go on for `Stale` as well as for
+`Ready`.
+
 Readiness is `Stale` while a context change is in progress (server-evaluated keys: until the new context's
 features arrive; those held are the same user's from before the change, as a server-evaluated key is only ever for
 one user), and for good once the source has stopped: the connection failed after features

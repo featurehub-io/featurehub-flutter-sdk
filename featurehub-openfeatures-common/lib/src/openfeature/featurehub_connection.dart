@@ -96,6 +96,10 @@ class FeatureHubConnection {
   /// replaces.
   static final _open = Expando<FeatureHubConnection>();
 
+  /// The last connection made with each transport: an application may give the
+  /// same one again.
+  static final _users = Expando<FeatureHubConnection>();
+
   /// The repositories that have had a connection, open or closed.
   static final _connected = Expando<bool>();
 
@@ -234,6 +238,7 @@ class FeatureHubConnection {
         this.repository.contextChanging();
       }
     }
+    _users[_transport] = this;
     _connected[this.repository] = true;
     _open[this.repository] = this;
   }
@@ -642,7 +647,9 @@ class FeatureHubConnection {
       refresh.complete();
     }
     _refreshes.clear();
-    await _transport.close();
+    // (again if this already was, as it may have been starting; but not one the
+    // application has given to another connection since)
+    if (identical(_users[_transport], this)) await _transport.close();
   }
 }
 

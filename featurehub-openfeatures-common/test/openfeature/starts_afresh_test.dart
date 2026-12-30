@@ -31,12 +31,17 @@ void main() {
   /// Answers in turn: 200 once they run out.
   late List<int> statuses;
   late Future<void> answer;
+
+  /// Whether each answer has lower versions than the last.
+  late bool falling;
   late List<Object> told;
 
   setUp(() async {
     contexts = [];
     statuses = [];
     told = [];
+    _Eager._version = 0;
+    falling = false;
     answer = Future.value();
     repo = ClientFeatureRepository();
     addTearDown(repo.shutdown);
@@ -54,7 +59,7 @@ void main() {
         {
           'id': '1',
           'key': 'tofu',
-          'version': number,
+          'version': falling ? 100 - number : number,
           'type': 'STRING',
           'value': '${RegExp('plan=([a-z]*)').firstMatch(context ?? '')?[1]}',
         },
@@ -124,6 +129,27 @@ void main() {
   }
 
   for (final status in [403, 236]) {
+    for (final changedWith in ['the first', 'the first closed', 'the second']) {
+      test('a plan changed after a $status, with $changedWith, has its '
+          'features used whatever their versions', () async {
+        falling = true;
+        final first = await stopped(status);
+        final held = repo.feature('tofu').version!;
+        if (changedWith == 'the first closed') await first.close();
+        if (changedWith != 'the second') {
+          await first.setContext(_plan('paid'), _wait);
+        }
+        final second = connect();
+        await second.startAndWait(
+          _wait,
+          context: changedWith == 'the second' ? _plan('paid') : null,
+        );
+        expect(repo.getString('tofu'), 'paid');
+        expect(repo.feature('tofu').version, lessThan(held));
+        expect(contexts.last, 'plan=paid,userkey=ling');
+      });
+    }
+
     for (final mode in FeatureHubUpdateMode.values) {
       for (final closed in [true, false]) {
         test('stopped by a $status, one ${mode.name} in its place starts '
@@ -222,6 +248,74 @@ void main() {
       await repo.release();
       expect(repo.feature('tofu').version, 2);
     });
+  }
+
+  // an application may give the same transport each time
+  for (final closed in ['before', 'by being replaced', 'again afterwards']) {
+    test('a transport used again, its first connection closed $closed, still '
+        'brings features', () async {
+      final transport = _Reused();
+      FeatureHubConnection again() => FeatureHubConnection(
+        repository: repo,
+        transportFactory: (target) => transport..target = target,
+      );
+      final first = again();
+      expect(await first.startAndWait(_wait), Readyness.Ready);
+      if (closed == 'before') await first.close();
+      final second = again();
+      addTearDown(second.close);
+      expect(await second.startAndWait(_wait), Readyness.Ready);
+      if (closed == 'again afterwards') await first.close();
+      transport.send('mapo');
+      expect(repo.getString('tofu'), 'mapo');
+      await second.setContext(_plan('paid'), _wait);
+      expect(repo.getString('tofu'), 'paid');
+      await second.close();
+      expect(transport.open, false);
+    });
+  }
+
+  // the context is recorded by the time a transport is made with it
+  for (final changed in [false, true]) {
+    for (final closed in [false, true]) {
+      for (final given in [false, true]) {
+        test('what an application\'s transport brings for the context it was '
+            'made with is used (plan ${changed ? '' : 'not '}changed since, '
+            '${closed ? 'closed' : 'open'}, context ${given ? '' : 'not '}'
+            'given again)', () async {
+          final made = <_Eager>[];
+          FeatureHubConnection again() => FeatureHubConnection(
+            repository: repo,
+            transportFactory: (target) {
+              made.add(_Eager(target));
+              return made.last;
+            },
+          );
+          final first = again();
+          await first.setContext(_plan('free'), Duration.zero);
+          made.last.receiver = made.last.take();
+          await first.startAndWait(_wait);
+          expect(repo.getString('tofu'), 'free');
+          repo.notify(SSEResultState.failure, null);
+          final plan = changed ? 'paid' : 'free';
+          if (changed) await first.setContext(_plan(plan), _wait);
+          if (closed) await first.close();
+
+          final second = again();
+          addTearDown(second.close);
+          expect(made.last.receiver.contextHeader, 'plan=$plan,userkey=ling');
+          expect(
+            await second.startAndWait(
+              _wait,
+              context: given ? _plan(plan) : null,
+            ),
+            Readyness.Ready,
+          );
+          expect(repo.getString('tofu'), plan);
+          expect(repo.feature('tofu').version, 2);
+        });
+      }
+    }
   }
 
   test('one that is rejected too is told again', () async {
@@ -357,6 +451,70 @@ void main() {
       expect(contexts, ['plan=free,userkey=ling', 'plan=paid,userkey=ling']);
     });
   }
+}
+
+/// An application's own transport, which can be started again once closed.
+class _Reused implements FeatureHubTransport {
+  late FeatureHubTransportTarget target;
+  bool open = false;
+  int _version = 0;
+
+  void send(String value) {
+    if (!open) return;
+    target.receiver(forContext: target.contextHeader).notify(
+      SSEResultState.features,
+      [
+        {
+          'id': '1',
+          'key': 'tofu',
+          'version': ++_version,
+          'type': 'STRING',
+          'value': value,
+        },
+      ],
+    );
+  }
+
+  @override
+  Future<void> start() async {
+    open = true;
+    send('plain');
+  }
+
+  @override
+  Future<void> contextChanged() async =>
+      send(target.contextAttributes['plan']!.single);
+
+  @override
+  Future<void> refreshIfStale() async {}
+
+  @override
+  Future<void> close() async => open = false;
+}
+
+/// An application's own transport, which takes the context as it is made.
+class _Eager extends _Idle {
+  static int _version = 0;
+  final FeatureHubTransportTarget target;
+  late FeatureHubReceiver receiver = take();
+
+  _Eager(this.target) {
+    receiver;
+  }
+
+  FeatureHubReceiver take() =>
+      target.receiver(forContext: target.contextHeader);
+
+  @override
+  Future<void> start() async => receiver.notify(SSEResultState.features, [
+    {
+      'id': '1',
+      'key': 'tofu',
+      'version': ++_version,
+      'type': 'STRING',
+      'value': receiver.contextHeader!.split(',').first.split('=').last,
+    },
+  ]);
 }
 
 class _Idle implements FeatureHubTransport {

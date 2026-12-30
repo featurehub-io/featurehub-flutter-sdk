@@ -3,6 +3,8 @@
 @TestOn('vm')
 library;
 
+import 'dart:io';
+
 import 'package:featurehub_sse_client/featurehub_sse_client.dart';
 import 'package:test/test.dart';
 
@@ -61,4 +63,40 @@ void main() {
       });
     }
   }
+
+  // featurehub_edge.request_url.host_name_escapes
+  for (final host in ['kwong%2Dpastry', 'kwong%41pastry', 'x@kwong%C3%A9']) {
+    for (final onListen in [true, false]) {
+      test(
+        '$host is not looked up${onListen ? ', on listening' : ''}',
+        () async {
+          final asked = <Object?>[];
+          await IOOverrides.runZoned(
+            () async {
+              await expectLater(() async {
+                final events = await EventSource.connect(
+                  'http://$host.invalid/$path',
+                  openOnlyOnFirstListener: onListen,
+                  reconnectPolicy: const ReconnectPolicy(maxAttempts: 0),
+                );
+                await events.first;
+              }(), throwsFormatException);
+            },
+            socketStartConnect: (host, port, {sourceAddress, sourcePort = 0}) {
+              asked.add(host);
+              throw const SocketException('fiona');
+            },
+          );
+          expect(asked, isEmpty);
+        },
+      );
+    }
+  }
+
+  test('a Uri with an escaped host is refused too', () {
+    expect(
+      EventSource.connect(Uri.parse('http://kwong%2Fpastry.invalid/$path')),
+      throwsFormatException,
+    );
+  });
 }
