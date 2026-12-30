@@ -281,6 +281,13 @@ void main() {
           } else {
             repo.notify(SSEResultState.feature, update);
           }
+          repo.notify(SSEResultState.feature, {
+            'id': '2',
+            'key': 'chago',
+            'version': 1,
+            'type': 'STRING',
+            'value': 'char-siu',
+          }, source: 'a store');
           expect(repo.getString('tofu'), 'plain');
           if (closed) await old.close();
 
@@ -290,6 +297,7 @@ void main() {
           await until(() => requests.length == 2);
           await repo.release();
           expect(repo.getString('tofu'), 'plain');
+          expect(repo.exists('chago'), false);
 
           await answer(requests[1], 'mapo', 3);
           await Future<void>.delayed(settle);
@@ -301,24 +309,45 @@ void main() {
     }
   }
 
-  test(
-    'what is held back is released if nothing replaces its connection',
-    () async {
+  for (final (name, end)
+      in <(String, Future<void> Function(FeatureHubConnection))>[
+        ('it is open', (_) async {}),
+        ('it is closed', (only) => only.close()),
+        (
+          'another cannot be made',
+          (_) async => expect(
+            () => FeatureHubConnection(
+              repository: repo,
+              transportFactory: (_) => throw StateError('chago'),
+            ),
+            throwsStateError,
+          ),
+        ),
+      ]) {
+    test('what is held back is released if nothing replaces the connection: '
+        '$name', () async {
       repo.catchAndReleaseMode = true;
       final only = connect();
       await only.startAndWait(_wait, context: _plan('free'));
-      repo.notify(SSEResultState.feature, {
-        'id': '1',
-        'key': 'tofu',
-        'version': 9,
-        'type': 'STRING',
-        'value': 'mapo',
-      });
-      await only.close();
+      for (final (id, key, source) in [
+        ('1', 'tofu', featureHubEdgeSource),
+        ('2', 'chago', 'a store'),
+      ]) {
+        repo.notify(SSEResultState.feature, {
+          'id': id,
+          'key': key,
+          'version': 9,
+          'type': 'STRING',
+          'value': 'mapo',
+        }, source: source);
+      }
+      await end(only);
+      expect(repo.getString('tofu'), 'plain');
       await repo.release();
       expect(repo.getString('tofu'), 'mapo');
-    },
-  );
+      expect(repo.getString('chago'), 'mapo');
+    });
+  }
 
   test('started again while the first start waits, with a context, it waits '
       'too (client-evaluated)', () async {

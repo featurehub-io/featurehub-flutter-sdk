@@ -16,11 +16,16 @@ final _url = RegExp(r'''[A-Za-z][A-Za-z0-9+.\-]*://[^\s"'<>]*''');
 final _word = RegExp(r'''[^\s"'<>]+''');
 
 /// Whether a [word] may be a URL without a scheme, as a host given without its
-/// `https://` makes: it has a query, a user or a FeatureHub path.
+/// `https://` makes: it has a query, a user, a FeatureHub path or an escaped
+/// character.
 bool _isUrlWithoutScheme(String word) =>
     word.contains('@') ||
+    word.contains(_escape) ||
     word.contains('/features/') ||
     word.indexOf('?') < word.length - 1 && word.contains('?');
+
+/// An escaped character, an `@` perhaps.
+final _escape = RegExp('%[0-9A-Fa-f]{2}');
 
 /// A port that is not a number, which may be a password without its `@`.
 final _notAPort = RegExp(r':(?!\d*$)[^\]]*$');
@@ -38,8 +43,11 @@ String safeUrl(String url) {
   var end = url.indexOf(RegExp('[/?#]'), start);
   if (end < 0) end = url.length;
   final authority = url.substring(start, end);
+  final host = authority.substring(authority.lastIndexOf('@') + 1);
+  // (no host name has one, but an IPv6 address may: this may be a password)
+  if (host.contains('%') && !host.startsWith('[')) return '...';
   return '${url.substring(0, start)}'
-      '${authority.substring(authority.lastIndexOf('@') + 1).replaceFirst(_notAPort, ':...')}'
+      '${host.replaceFirst(_notAPort, ':...')}'
       '${end < url.length ? '/...' : ''}';
 }
 
