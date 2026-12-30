@@ -30,6 +30,8 @@ void main() {
     'http://kwong-pastry%40edge',
     'http://kwong-pastry%40edge/$path',
     'http://kwong-pastry%2Fx/$path',
+    'http://Kwong-Pastry%C3%A9/$path',
+    'Kwong-Pastry%C3%A9',
     'kwong-pastry%40edge',
     'edge://kwong-pastry/$path',
     'edge://kwong-pastry',
@@ -54,7 +56,7 @@ void main() {
         expect(error, isNotNull);
         final source = error is FormatException ? error.source : null;
         for (final secret in ['fwend-key', 'lingling', 'kwong-pastry']) {
-          expect('$error $source', isNot(contains(secret)));
+          expect('$error $source'.toLowerCase(), isNot(contains(secret)));
         }
       });
     }
