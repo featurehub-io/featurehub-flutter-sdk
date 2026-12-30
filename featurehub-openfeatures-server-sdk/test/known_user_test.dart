@@ -185,6 +185,32 @@ void main() {
     });
   }
 
+  for (final waiting in [false, true]) {
+    for (final plan in [null, 'free']) {
+      test('given a connection started for nobody yet'
+          '${waiting ? ', still waiting' : ''}, a global context with '
+          '${plan == null ? 'nothing' : 'a plan'} does not say who the user '
+          'is', () async {
+        final connection = connect();
+        final answering = Completer<void>();
+        if (waiting) {
+          answer = answering.future;
+          connection.start().ignore();
+        } else {
+          await connection.startAndWait(_wait);
+        }
+        final provider = create(given: connection);
+        final ready = provider.initializeProvider(_context(null, plan));
+        answering.complete();
+        await ready;
+        expect(await resolve(provider, 'ling'), 'plain');
+        expect(await resolve(provider, 'ling', 'paid'), 'mapo');
+        expect(await resolve(provider, 'orm'), ErrorCode.INVALID_CONTEXT);
+        expect(await resolve(provider, null), ErrorCode.INVALID_CONTEXT);
+      });
+    }
+  }
+
   test('a connection never used is closed with the provider', () async {
     final connection = await known('built');
     final provider = create(given: connection);
@@ -317,6 +343,8 @@ void main() {
             await Future<void>.delayed(interval * 3);
 
             await provider.initializeProvider(_context(null));
+            // (the global context's, not the user's)
+            await provider.initializeProvider(_context(null, 'paid'));
             await provider.initializeProvider(_context('ling', 'free'));
             if (local) {
               // (evaluated here: a context is only a flag read's own)

@@ -686,6 +686,12 @@ class ClientFeatureRepository {
         })
       : features;
 
+  /// Another connection is replacing the one that kept this up to date (it calls
+  /// this): the updates held back are not released any more, as nothing of the
+  /// old one's is used after it. The new one's first full set has what is
+  /// current.
+  void connectionReplaced() => _discardCaught();
+
   void _discardCaught() {
     _catchReleaseStates.clear();
     _caughtFullSetKeys = null;

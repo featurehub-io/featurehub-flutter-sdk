@@ -10,6 +10,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:featurehub_client_api/api.dart' show SSEResultState;
 import 'package:featurehub_openfeatures_common/featurehub_openfeatures_common.dart';
 import 'package:test/test.dart';
 
@@ -258,6 +259,81 @@ void main() {
       expect(second.contextChangePending || second.contextUnavailable, true);
     });
   }
+
+  for (final closed in [true, false]) {
+    for (final full in [true, false]) {
+      test(
+        'what the one replaced ${closed ? '' : 'while open '}brought is not '
+        'released after it (${full ? 'a full set' : 'one feature'})',
+        () async {
+          repo.catchAndReleaseMode = true;
+          final old = connect();
+          await old.startAndWait(_wait, context: _plan('free'));
+          final update = {
+            'id': '1',
+            'key': 'tofu',
+            'version': 9,
+            'type': 'STRING',
+            'value': 'from the old one',
+          };
+          if (full) {
+            repo.notify(SSEResultState.features, [update]);
+          } else {
+            repo.notify(SSEResultState.feature, update);
+          }
+          expect(repo.getString('tofu'), 'plain');
+          if (closed) await old.close();
+
+          hold = true;
+          final replacing = connect(mode: FeatureHubUpdateMode.activePolling);
+          replacing.start(context: _plan('free')).ignore();
+          await until(() => requests.length == 2);
+          await repo.release();
+          expect(repo.getString('tofu'), 'plain');
+
+          await answer(requests[1], 'mapo', 3);
+          await Future<void>.delayed(settle);
+          expect(repo.getString('tofu'), 'plain');
+          await repo.release();
+          expect(repo.getString('tofu'), 'mapo');
+        },
+      );
+    }
+  }
+
+  test(
+    'what is held back is released if nothing replaces its connection',
+    () async {
+      repo.catchAndReleaseMode = true;
+      final only = connect();
+      await only.startAndWait(_wait, context: _plan('free'));
+      repo.notify(SSEResultState.feature, {
+        'id': '1',
+        'key': 'tofu',
+        'version': 9,
+        'type': 'STRING',
+        'value': 'mapo',
+      });
+      await only.close();
+      await repo.release();
+      expect(repo.getString('tofu'), 'mapo');
+    },
+  );
+
+  test('started again while the first start waits, with a context, it waits '
+      'too (client-evaluated)', () async {
+    serverEvaluated = false;
+    hold = true;
+    final connection = connect();
+    final first = connection.startAndWait(_wait, context: _plan('free'));
+    await until(() => requests.length == 1);
+    final second = connection.startAndWait(_wait, context: _plan('paid'));
+    await Future<void>.delayed(settle);
+    await answer(requests[0], 'plain', 1);
+    expect(await second, Readyness.Ready);
+    expect(await first, Readyness.Ready);
+    expect(requests, hasLength(1));
+  });
 
   test('one replaced while open stops polling', () async {
     final transports = [_Counting(), _Counting()];

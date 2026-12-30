@@ -163,10 +163,12 @@ make readiness `Stale`, so don't use it to change a connection's context.
 To change how the features are fetched, from streaming to polling say, make
 another `FeatureHubConnection` with the same `repository`, and `start` it. It
 replaces the one before, which is closed if it was still open, and nothing
-that one still brings is used. With a server-evaluated key it is for the same
-one user, and fetches the features for the context they have now. An
-OpenFeature provider carries on with a connection made for its own
-`repository`, and closes it when it is shut down.
+that one still brings is used. In catch and release mode, updates that were
+held back and not yet released are dropped: the new connection fetches the
+current features. With a server-evaluated key it is for the same one user, and
+fetches the features for the context they have now. An OpenFeature provider
+carries on with a connection made for its own `repository`, and closes it when
+it is shut down.
 
 Only that makes a new connection. Once a connection is closed, reading a
 feature, calling `refreshIfStale` or changing the context connects to nothing:
