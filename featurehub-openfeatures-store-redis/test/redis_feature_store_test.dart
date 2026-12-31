@@ -1959,6 +1959,30 @@ void main() {
       expect(redis.data, isEmpty);
     });
 
+    for (final had in ['nothing', 'an older version']) {
+      test(
+        'is written with a lock that was given up too (Redis had $had)',
+        () async {
+          redis
+            ..hold()
+            ..failSetAll = true;
+          if (had != 'nothing') external([_feature('tofu', 4)]);
+          final attaching = store.attach(target());
+          repo.notify(SSEResultState.features, [_feature('tofu', 5)]);
+          await _settle();
+          redis.release();
+          await attaching;
+          repo.notify(SSEResultState.feature, _feature('tofu', 5)..l = true);
+          await _settle();
+          redis.failSetAll = false;
+          await store.refresh();
+          expect(stored().single.l, true);
+          expect(stored().single.version, 5);
+          expect(repo.featureStates.single.l, true);
+        },
+      );
+    }
+
     for (final failing in ['before it reads', 'as it writes', 'by another']) {
       test('sent while the store connects, keeps what another process then '
           'stores (given up $failing)', () async {

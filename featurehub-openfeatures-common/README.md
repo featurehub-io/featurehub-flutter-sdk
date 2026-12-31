@@ -362,7 +362,8 @@ holds:
   (`{'userkey': ['fred'], ...}`) or `contextHeader` (FeatureHub's
   `x-featurehub` form);
 - `receiver(forContext: contextHeader)`, which takes what one context's
-  request or connection brings, and ignores it once the context has changed.
+  request or connection brings, and ignores it once the context has changed, or
+  another connection has replaced this one.
 
 A transport implements four methods:
 
@@ -378,7 +379,8 @@ sent the context (`sendsContext`) should call `notify`, and
 `markEnvironmentStale`, on a `receiver` for each request or connection instead,
 made with the `contextHeader` it sent. Features fetched for one context can
 arrive after it has changed; given to the repository directly, they would be
-taken for the new context's.
+taken for the new context's. If you call the repository's `notify`, leave
+`source` out: any other than the default is taken for a store's.
 
 | Call | When |
 |---|---|

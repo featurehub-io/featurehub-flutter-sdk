@@ -153,6 +153,26 @@ void main() {
     }
   }
 
+  test('a client-evaluated key with an interval of 0 asks again when it is '
+      'initialised again after its request failed, and not once it is '
+      'ready', () async {
+    final provider = FeatureHubProvider(
+      host: 'http://127.0.0.1:${server.port}',
+      apiKey: 'default/env/key*x',
+      mode: FeatureHubUpdateMode.passivePolling,
+      pollInterval: Duration.zero,
+    );
+    addTearDown(provider.shutdownProvider);
+    statuses = [503];
+    await provider.initializeProvider(_plan('free')).catchError((_) {});
+    expect(contexts, hasLength(1));
+    await provider.initializeProvider(_plan('free'));
+    expect(contexts, hasLength(2));
+    expect(provider.repository!.readyness, Readyness.Ready);
+    await provider.initializeProvider(_plan('free'));
+    expect(contexts, hasLength(2));
+  });
+
   // providers.events: rejected before any features, then replaced
   for (final late in [false, true]) {
     for (final next in ['features', 'a 503 first', 'a 403', 'held back']) {

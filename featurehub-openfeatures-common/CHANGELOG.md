@@ -39,8 +39,13 @@ OpenFeature providers for Dart.
   release mode still held back when their connection is replaced no longer leave readiness `Ready`: it is `Stale` until
   the new connection's arrive. If a store has brought features since a connection was rejected, its replacement makes
   readiness `Stale`, not `NotReady`
-* If the request for a context failed, and a store has given that context's features, `setContext` with the same context
-  asks for them again. The store's stay in use meanwhile
+* If the request for a context failed, and a store or the connection before has given that context's features,
+  `setContext` with the same context asks for them again. Those held stay in use meanwhile
+* A `FeatureHubReceiver` ignores what it is given once a connection with another transport has replaced its own, such as
+  what a transport that was still starting then brings
+* A store's old copies of features that have since been renamed no longer remove one of them from the repository, when
+  one's old key is another's new one
+* If a `ClientContext` change handler builds the context again, the other handlers are only told of the newer one
 * A transport of your own that fails to start is told the context again when `setContext` is next called with it
 * A host name with a `%` in it is refused as not valid: it is most likely a mistyped password. That includes one written
   in a way that only browsers take for a host, such as `http:/host`, or `//host` when polling. A relative URL may have

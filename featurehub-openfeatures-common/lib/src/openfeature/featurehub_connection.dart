@@ -83,6 +83,10 @@ class FeatureHubConnection {
   /// The [ClientFeatureRepository.fullSetsReceived] that [_heldHeader] is for.
   int _heldSets = 0;
 
+  /// The [ClientFeatureRepository.sourceSetsReceived] when this was made, or
+  /// the context last changed: any after it are this connection's answer.
+  int _setsBefore = 0;
+
   /// Whether [setContext], or the connection this one replaces, has given a
   /// context.
   bool _contextSet = false;
@@ -235,6 +239,10 @@ class FeatureHubConnection {
     // (first, so that the one this replaces does not close it, if it is the
     // same transport)
     _users[_transport] = this;
+    replacedTargets[target] = () {
+      final newest = _open[this.repository];
+      return newest != null && !identical(newest._transport, _transport);
+    };
     // nothing the one this replaces still brings is used
     _open[this.repository]?.close().catchError((Object e, StackTrace s) {
       _log.warning('A connection failed to close', safeError(e), s);
@@ -252,6 +260,7 @@ class FeatureHubConnection {
     _connected[this.repository] = true;
     _open[this.repository] = this;
     _last[this.repository] = this;
+    _setsBefore = this.repository.sourceSetsReceived;
     tellRepository();
   }
 
@@ -341,6 +350,7 @@ class FeatureHubConnection {
     // (otherwise features a store already gave count as this context's)
     if (_contextSet || stored) _noteHeld();
     if (changed || stored) {
+      _setsBefore = repository.sourceSetsReceived;
       _contextChangedAt = DateTime.now();
       repository.contextChanging();
     }
@@ -608,12 +618,16 @@ class FeatureHubConnection {
         header == repository.clientContext.generateHeader()) {
       final none = given && repository.readyness == Readyness.NotReady;
       if (!contextChangePending && !none) {
-        // a store's features are this context's, but are not the source's
-        // answer: they stay in use while it is asked again
+        // a store's features, or those of the connection this replaced, are
+        // this context's, but are not this one's answer: they stay in use while
+        // it is asked again
         if (askAgain &&
             given &&
-            !repository.sourceSetReceived &&
+            repository.sourceSetsReceived == _setsBefore &&
             _contextRequestFailed) {
+          if (repository.readyness != Readyness.Ready) {
+            return _askForContext(_contextArrived(timeout));
+          }
           _requestContext().catchError((Object e, StackTrace s) {
             _log.warning(
               '$sourceDescription did not give the context\'s features',
@@ -634,6 +648,7 @@ class FeatureHubConnection {
     _contextHeader = header;
     _contextChangedAt = DateTime.now();
     _contextGivenUp = false;
+    _setsBefore = repository.sourceSetsReceived;
 
     repository.contextChanging();
     // readiness is not Ready now, so the next Ready is the new context's

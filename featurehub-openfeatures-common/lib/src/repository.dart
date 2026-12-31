@@ -287,6 +287,11 @@ class ClientFeatureRepository {
   /// [withoutOutdated]).
   bool get sourceSetReceived => _sourceSetReceived;
 
+  int _sourceSetsReceived = 0;
+
+  /// How many full sets FeatureHub (or a transport, and not a store) has sent.
+  int get sourceSetsReceived => _sourceSetsReceived;
+
   bool _sourceAnswered = false;
 
   /// Whether FeatureHub (or a transport, and not a store) has sent a full set,
@@ -509,7 +514,9 @@ class ClientFeatureRepository {
   ///
   /// [source] is where the data came from: FeatureHub by default, or e.g. a
   /// [FeatureStore] loading the features it holds. It is passed on with
-  /// [rawFeatureUpdates].
+  /// [rawFeatureUpdates]. Any other than the default is taken for a store's, so
+  /// a transport of your own must not give one: its features would not count as
+  /// the source's answer.
   ///
   /// A full set replaces a held feature with a newer one. One from FeatureHub
   /// (the default [source]) also replaces a held feature that has the same key
@@ -570,6 +577,7 @@ class ClientFeatureRepository {
           final fromSource = source == featureHubEdgeSource;
           if (fromSource) {
             _sourceSetReceived = true;
+            _sourceSetsReceived++;
             _sourceContext = (header: header);
           }
           if (fromSource || replace) _sourceAnswered = true;

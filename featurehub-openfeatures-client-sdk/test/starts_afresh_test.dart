@@ -155,6 +155,54 @@ void main() {
     }
   }
 
+  test(
+    'a client-evaluated key with an interval of 0 asks again each time it is '
+    'initialised again',
+    () async {
+      final provider = FeatureHubProvider(
+        host: 'http://127.0.0.1:${server.port}',
+        apiKey: 'default/env/key*x',
+        mode: FeatureHubUpdateMode.passivePolling,
+        pollInterval: Duration.zero,
+      );
+      addTearDown(provider.shutdown);
+      statuses = [503];
+      await provider.initialize(_plan('free')).catchError((_) {});
+      expect(contexts, hasLength(1));
+      await provider.initialize(_plan('free'));
+      expect(contexts, hasLength(2));
+      expect(provider.repository!.readyness, Readyness.Ready);
+      await provider.initialize(_plan('free'));
+      expect(contexts, hasLength(3));
+    },
+  );
+
+  test('a listener told that the plan is changing changes it again: the older '
+      'one is not asked for after it, nor used', () async {
+    final provider = FeatureHubProvider(
+      host: 'http://127.0.0.1:${server.port}',
+      apiKey: 'default/env/key',
+      mode: FeatureHubUpdateMode.passivePolling,
+    );
+    addTearDown(provider.shutdown);
+    await provider.initialize(_plan('free'));
+    await pumpEventQueue();
+    Future<void>? again;
+    provider.repository!.readynessStream
+        .where((r) => r == Readyness.Stale)
+        .listen((_) {
+          again ??= provider.onContextChanged(_plan('paid'), _plan('gold'));
+        });
+    await provider.onContextChanged(_plan('free'), _plan('paid'));
+    await again!;
+    await pumpEventQueue();
+    expect(contexts.last, 'plan=gold,userkey=ling');
+    expect(
+      provider.resolveStringValue('tofu', 'the default', _plan('gold')).value,
+      'gold',
+    );
+  });
+
   // providers.events: rejected before any features, then replaced
   for (final late in [false, true]) {
     for (final next in ['features', 'a 503 first', 'a 403', 'held back']) {

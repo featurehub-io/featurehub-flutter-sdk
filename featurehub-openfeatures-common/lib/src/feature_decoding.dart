@@ -75,7 +75,8 @@ List<FeatureState> withoutOutdated(
   Map<String?, FeatureState> known,
 ) {
   // the keys of those renamed since. The store may still have a feature that
-  // had one of them before, and was deleted
+  // had one of them before, and was deleted, or renamed too: that one is kept
+  // as it is in known
   final taken = <String, String>{};
   final current = <FeatureState>[];
   for (final f in features) {
@@ -89,9 +90,14 @@ List<FeatureState> withoutOutdated(
       current.add(f);
     }
   }
+  bool isTaken(FeatureState f) => (taken[f.key] ?? f.id) != f.id;
   return [
+    // (first, so that a feature the store has under the same key is compared
+    // with it, as the last for a key is the one used)
     for (final f in current)
-      if ((taken[f.key] ?? f.id) == f.id) f,
+      if (isTaken(f)) ?known[f.id],
+    for (final f in current)
+      if (!isTaken(f)) f,
   ];
 }
 
