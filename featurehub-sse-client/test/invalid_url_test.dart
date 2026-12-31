@@ -6,6 +6,7 @@ library;
 import 'dart:io';
 
 import 'package:featurehub_sse_client/featurehub_sse_client.dart';
+import 'package:http/testing.dart';
 import 'package:test/test.dart';
 
 void main() {
@@ -33,6 +34,15 @@ void main() {
     'http://kwong-pastry%40edge/$path',
     'http://kwong-pastry%2Fx/$path',
     'http://Kwong-Pastry%C3%A9/$path',
+    'http://kwong-pastry%25x/$path',
+    'http:/kwong-pastry%41/$path',
+    'http:///kwong-pastry%61x/$path',
+    'https:///ling@kwong-pastry%C3%A9',
+    r'http:/\kwong-pastry%61x/',
+    r'http:\/kwong-pastry%61x/',
+    'http:kwong-pastry%61x/',
+    'http:/kwong-pastry%61x/',
+    r'http://\/kwong-pastry%61x/',
     'Kwong-Pastry%C3%A9',
     'kwong-pastry%40edge',
     'edge://kwong-pastry/$path',
@@ -98,6 +108,27 @@ void main() {
       );
     }
   }
+
+  test('an application\'s error with a quote in its URL is not quoted', () async {
+    for (final quote in ['"', "'", '<']) {
+      Object? error;
+      try {
+        await EventSource.connect(
+          'http://edge/x',
+          client: MockClient(
+            (_) => throw StateError(
+              'no answer from http://edge/x?a=${quote}isaan$quote&token=lingling',
+            ),
+          ),
+        );
+      } catch (e) {
+        error = e;
+      }
+      expect('$error', contains('edge'));
+      expect('$error', isNot(contains('lingling')));
+      expect('$error', isNot(contains('isaan')));
+    }
+  });
 
   test('a Uri with an escaped host is refused too', () {
     expect(

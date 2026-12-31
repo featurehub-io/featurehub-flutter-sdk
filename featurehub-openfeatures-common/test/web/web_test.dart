@@ -2,6 +2,8 @@
 library;
 
 import 'dart:async';
+import 'dart:js_interop';
+import 'dart:js_interop_unsafe';
 
 import 'package:featurehub_client_api/api.dart' show SSEResultState;
 import 'package:featurehub_openfeatures_common/featurehub_openfeatures_common.dart';
@@ -58,6 +60,84 @@ void main() {
     _percentages.forEach(
       (key, value) => expect(calc.determineClientPercentage(key, 'fv1'), value),
     );
+  });
+
+  // conformance: relative-url
+  group('a relative URL', () {
+    setUp(() {
+      globalContext.callMethod<JSAny?>(
+        'eval'.toJS,
+        '''
+        globalThis.fhAsked = [];
+        globalThis.fhReal ??= [XMLHttpRequest.prototype.open, EventSource];
+        XMLHttpRequest.prototype.open = function (method, url, ...rest) {
+          fhAsked.push(String(url));
+          return fhReal[0].call(this, method, url, ...rest);
+        };
+        globalThis.EventSource = function (url) {
+          fhAsked.push(String(url));
+          return new fhReal[1](url);
+        };
+        '''
+            .toJS,
+      );
+      addTearDown(
+        () => globalContext.callMethod<JSAny?>(
+          'eval'.toJS,
+          '[XMLHttpRequest.prototype.open, globalThis.EventSource] = fhReal;'
+              .toJS,
+        ),
+      );
+    });
+
+    List<String> asked() => [
+      for (final url in (globalContext['fhAsked'] as JSArray<JSString>).toDart)
+        url.toDart,
+    ];
+
+    for (final what in ['polling', 'streaming', 'a snapshot']) {
+      Future<void> ask(String url) async {
+        final repo = ClientFeatureRepository();
+        addTearDown(repo.shutdown);
+        final connection = what == 'a snapshot'
+            ? FeatureHubConnection(featuresUrl: url, repository: repo)
+            : FeatureHubConnection(
+                host: url,
+                apiKey: 'a/b/c',
+                repository: repo,
+                mode: what == 'streaming'
+                    ? FeatureHubUpdateMode.streaming
+                    : FeatureHubUpdateMode.passivePolling,
+              );
+        try {
+          await connection.startAndWait(
+            const Duration(milliseconds: 300),
+            context: mapEvaluationContext({'targetingKey': 'ling'}),
+          );
+        } finally {
+          await connection.close();
+        }
+      }
+
+      for (final path in ['/fh', '/fh%20x']) {
+        test('$path is asked for ($what)', () async {
+          await ask(path);
+          expect(asked(), isNotEmpty);
+          expect(asked().first, matches(RegExp('^$path([/?]|\$)')));
+        });
+      }
+
+      for (final url in [
+        '//kwong%61/fh',
+        r'/\kwong%61/fh',
+        r'http:/\kwong%61/fh',
+      ]) {
+        test('$url is refused ($what)', () async {
+          await ask(url).catchError((_) {});
+          expect(asked(), isEmpty);
+        });
+      }
+    }
   });
 
   group('web polling', () {

@@ -32,7 +32,20 @@ OpenFeature providers for Dart.
   false again, `Failed` becomes `NotReady`, and its features make a repository that was `Stale` `Ready`. Its first
   request has the user's context as it is now, with any change made since the other stopped. `ProviderStateTracker` then
   calls `onReady`. A listener is not told of the old connection once another listener has replaced it
-* A host name with a `%` in it is refused as not valid: it is most likely a mistyped password
+* What a transport of your own tells the repository while it is being made counts for the new connection, and for nothing
+  if it cannot be made. A context changed through a connection that has been replaced goes to the new one, and starting it
+  starts the new one
+* A connection that is replaced does not close its transport if the new one uses the same one. Features that catch and
+  release mode still held back when their connection is replaced no longer leave readiness `Ready`: it is `Stale` until
+  the new connection's arrive. If a store has brought features since a connection was rejected, its replacement makes
+  readiness `Stale`, not `NotReady`
+* If the request for a context failed, and a store has given that context's features, `setContext` with the same context
+  asks for them again. The store's stay in use meanwhile
+* A transport of your own that fails to start is told the context again when `setContext` is next called with it
+* A host name with a `%` in it is refused as not valid: it is most likely a mistyped password. That includes one written
+  in a way that only browsers take for a host, such as `http:/host`, or `//host` when polling. A relative URL may have
+  another URL in its query
+* A quote in the query of a URL, in an error, no longer ends what is left out of logs
 * Closing a connection again, once another uses the same transport of your own, no longer stops that one
 * A `TimeoutException` whose message is not safe to log stays a `TimeoutException`
 * `startAndWait` with another context, on a connection that has already started, changes the context rather than ignoring

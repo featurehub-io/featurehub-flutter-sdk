@@ -6,6 +6,10 @@
   OpenFeature server provider, compatible with the other FeatureHub SDKs.
 - The SHA is computed by `featuresSha` in `featurehub_openfeatures_server_sdk`
   (the core SDK computes none).
+- If Redis has never had any features, and FeatureHub's full set could not be
+  written, each refresh writes it until that succeeds, or until this process
+  has read features there. If Redis is then emptied, the next update from
+  FeatureHub writes back what was read, not older versions.
 - Refuses to attach to a provider without an API key, since the Redis keys
   are named by the environment.
 - Removes deleted features from Redis, even if another process wrote first,
@@ -18,8 +22,8 @@
 - Read-only mode, with `FeatureHubProvider.readOnly`: features come from Redis
   alone, read every 5 seconds by default and never written.
 - A refresh does not undo a rename (or a change of type) that FeatureHub has
-  sent: neither gives the feature a new version, so Redis may still have it as
-  it was.
+  sent, in a full set or alone: neither gives the feature a new version, so
+  Redis may still have it as it was.
 - Reconnects when a connection fails (`ReconnectingRedisCommands`).
   `RedisFeatureStore.lazy` connects when the store is attached, so Redis need
   not be reachable at the start; what FeatureHub sent meanwhile is written once

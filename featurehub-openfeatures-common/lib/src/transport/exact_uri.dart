@@ -53,19 +53,31 @@ Uri exactUri(String url) {
   }
 }
 
+final _scheme = RegExp(r'[A-Za-z][A-Za-z0-9+.\-]*://');
+
+/// Where a browser finds the host of a URL: it takes `\` for `/`, and any
+/// number of them after `http:`. Its user and password are included.
+final _host = RegExp(
+  r'^(?:https?:[/\\]*|[a-z][a-z0-9+.\-]*://|[/\\]{2,})([^/\\?]*)',
+  caseSensitive: false,
+);
+
+/// What a browser ignores in a URL: spaces and control characters before it,
+/// and tabs and line ends anywhere.
+final _ignored = RegExp(r'^[\x00-\x20]+|[\t\r\n]');
+
 Uri _exactUri(String url) {
   final text = url.split('#').first;
-  final authority = text.indexOf('://');
-  if (authority < 0) return Uri.parse(text);
-  final slash = text.indexOf(RegExp('[/?]'), authority + 3);
-  final host = text
-      .substring(authority + 3, slash < 0 ? null : slash)
-      .split('@')
-      .last;
+  final given = _host.firstMatch(text.replaceAll(_ignored, ''))?[1];
+  final host = given?.split('@').last ?? '';
   // (an IPv6 address may have one)
   if (host.contains('%') && !host.startsWith('[')) {
     throw const FormatException('The host name is not valid');
   }
+  // (a relative one, which browsers take, may have another in its query)
+  final authority = _scheme.matchAsPrefix(text)?.end;
+  if (authority == null) return Uri.parse(text);
+  final slash = text.indexOf(RegExp('[/?]'), authority);
   if (slash < 0) return Uri.parse(text);
   final mark = text.indexOf('?', slash);
   final path = text
@@ -241,7 +253,11 @@ class _ExactUriOptions extends RequestOptions {
 
   @override
   Uri get uri {
-    if (!path.startsWith(RegExp('https?:'))) return super.uri;
+    if (!path.startsWith(RegExp('https?:', caseSensitive: false))) {
+      // (refused if its host is not valid: a browser takes //host too)
+      exactUri('$baseUrl$path');
+      return super.uri;
+    }
     // added as super.uri does
     final added = Transformer.urlEncodeQueryMap(queryParameters, listFormat);
     return exactUri(

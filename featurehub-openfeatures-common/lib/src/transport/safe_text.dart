@@ -13,9 +13,12 @@ import 'package:featurehub_sse_client/featurehub_sse_client.dart'
 import 'package:http/http.dart' show ClientException;
 import 'package:openapi_dart_common/openapi.dart' show ApiException;
 
-final _url = RegExp(r'''[A-Za-z][A-Za-z0-9+.\-]*://[^\s"'<>]*''');
+// (to the next space, as its query can have a quote in it)
+final _url = RegExp(r'[A-Za-z][A-Za-z0-9+.\-]*://\S*');
 
-final _word = RegExp(r'''[^\s"'<>]+''');
+final _word = RegExp(r'\S+');
+
+final _quote = RegExp('''["'<>]''');
 
 /// Whether a [word] may be a URL without a scheme, as a host given without its
 /// `https://` makes: it has a query, a user, a FeatureHub path or an escaped
@@ -45,7 +48,10 @@ String safeUrl(String url) {
   var end = url.indexOf(RegExp('[/?#]'), start);
   if (end < 0) end = url.length;
   final authority = url.substring(start, end);
-  final host = authority.substring(authority.lastIndexOf('@') + 1);
+  final host = authority
+      .substring(authority.lastIndexOf('@') + 1)
+      .split(_quote)
+      .first;
   // (no host name has one, but an IPv6 address may: this may be a password)
   if (host.contains('%') && !host.startsWith('[')) return '...';
   return '${url.substring(0, start)}'

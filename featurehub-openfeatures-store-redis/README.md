@@ -41,6 +41,12 @@ connects again; your own `RedisCommands` must then open a new connection after
 not it can be, use `RedisFeatureStore.lazy(url)`: it connects when the provider
 attaches the store, and an unreachable Redis is logged and tried again.
 
+A provider attaches the store before it connects to FeatureHub. If you use the
+store without a provider, do the same: call `attach` and wait for it before you
+start the connection. A store attached later has missed the features FeatureHub
+has already sent. It can then bring back the old key of a renamed feature, and
+does not fill an empty Redis until FeatureHub next has a change.
+
 If Redis fails later, the store logs it and the provider carries on with the
 features it has. The connection is opened again when it is next needed.
 
@@ -117,7 +123,8 @@ a SHA-256 of their sorted `id:version`s under `<prefix>_<environment id>_sha`.
 - **Every `refreshInterval`** the store compares the SHA with the one it last
   saw, and loads the features if another process has changed them. Features
   from FeatureHub that have not been written yet, or could not be, are kept.
-  This only reads: it never writes to Redis.
+  This only reads, with one exception: if Redis has never had any features,
+  because FeatureHub's first full set could not be written, it writes them.
 
 ## Testing
 

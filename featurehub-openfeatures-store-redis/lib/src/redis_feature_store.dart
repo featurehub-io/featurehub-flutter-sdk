@@ -310,7 +310,8 @@ class RedisFeatureStore implements SharedFeatureStore {
       _waiting.clear();
       _unwritten = const [];
       _unremoved = const {};
-      _read = _looked = false;
+      _read = _looked = _found = false;
+      _seen = null;
       _fullSetSent = false;
     }
     bool current() => !_closed && attachment == _attachment;
@@ -392,6 +393,15 @@ class RedisFeatureStore implements SharedFeatureStore {
   /// read while attaching, but not what another process adds afterwards.
   bool _looked = false;
 
+  /// Whether this process has ever read features in Redis, if only by a write
+  /// that then failed.
+  bool _found = false;
+
+  /// What was read in Redis, until it is in [_known] too: if Redis is emptied
+  /// meanwhile, it is written back with FeatureHub's features, so that none
+  /// goes back to an older version.
+  List<FeatureState>? _seen;
+
   Future<void> _queueRefresh() => _serial(() async {
     if (_closed) return;
     try {
@@ -432,7 +442,7 @@ class RedisFeatureStore implements SharedFeatureStore {
       case FeatureReceived(:final feature):
         change = (known) =>
             known == null ? null : _asSent(_merge([feature], known), [feature]);
-        _unwritten = _merge([feature], _unwritten);
+        _unwritten = _asSent(_merge([feature], _unwritten), [feature]);
         _sentAgain([feature]);
         handler = () => _storeFeatures([feature]);
       case FeatureDeleted(:final key, :final id):
@@ -441,7 +451,11 @@ class RedisFeatureStore implements SharedFeatureStore {
         change = (known) => known?.where(kept).toList();
         _unwritten = _unwritten.where(kept).toList();
         handler = () => _deleteFeature(key, id);
-        removes = () => [...seen, ...?_lastFeatures?.where((f) => !kept(f))];
+        removes = () => [
+          ...seen,
+          ...?_lastFeatures?.where((f) => !kept(f)),
+          ...?_seen?.where((f) => !kept(f)),
+        ];
     }
     _known = change(_known);
     _given = change(_given);
@@ -490,7 +504,12 @@ class RedisFeatureStore implements SharedFeatureStore {
   // ---- reading
 
   Future<List<FeatureState>?> _readFeatures() async {
-    return _decode(await _redis.get(_featuresKey));
+    final features = _decode(await _redis.get(_featuresKey));
+    if (features != null) {
+      _found = true;
+      _seen = features;
+    }
+    return features;
   }
 
   /// The features in [raw], or null if there are none, or they are not a
@@ -564,7 +583,12 @@ class RedisFeatureStore implements SharedFeatureStore {
   Future<void> _refreshFromRedis() async {
     if (_target == null) return;
     final sha = await _redis.get(_shaKey);
-    if (sha == null || sha == _lastSha) return;
+    if (sha == null) {
+      // (what another process adds from now on is not to be removed)
+      _looked = true;
+      return _fill();
+    }
+    if (sha == _lastSha) return;
     final features = await _readFeatures();
     // the next refresh looks again: once repaired, they can have the same SHA
     if (features == null) return;
@@ -579,11 +603,13 @@ class RedisFeatureStore implements SharedFeatureStore {
       if (_known == null) _queueRefresh();
       return;
     }
+    final sent = _known ?? _unwritten;
     _settle(features);
     final known = _known = _given = _asSent(
       _merge(_unwritten, _withoutUnremoved(features)),
-      _known,
+      sent,
     );
+    _seen = null;
     _looked = true;
     _target!.repository.notify(
       SSEResultState.features,
@@ -591,6 +617,18 @@ class RedisFeatureStore implements SharedFeatureStore {
       source: redisStoreSource,
     );
     _lastSha = sha;
+  }
+
+  /// Redis has no features. If it never has had any, as far as this process
+  /// knows, because the write of FeatureHub's full set was given up, the set is
+  /// written as it is by now. (Once this process has read some there, or
+  /// written them, writing them again could bring back one deleted since.)
+  Future<void> _fill() async {
+    if (!_read || !_fullSetSent || _found || _lastFeatures != null) return;
+    // let any update the repository already has arrive: it writes them all
+    await Future<void>.delayed(Duration.zero);
+    if (_pending > 0 || _closed) return;
+    await _storeFeatures(_known!);
   }
 
   // ---- merging
@@ -679,11 +717,14 @@ class RedisFeatureStore implements SharedFeatureStore {
   void _stored(List<FeatureState> features, String sha) {
     _read = true;
     _lastFeatures = features;
+    // (with no full set yet, the single features that came)
+    final sent = _known ?? _unwritten;
+    _seen = null;
     _settle(features);
     _unremoved = const {};
     // merged with what another process wrote, they are what to write again if
     // Redis loses them, with FeatureHub's updates that are not there yet
-    var known = _asSent(_merge(_unwritten, features), _known);
+    var known = _asSent(_merge(_unwritten, features), sent);
     for (final change in _waiting) {
       known = change(known)!;
     }
@@ -731,16 +772,22 @@ class RedisFeatureStore implements SharedFeatureStore {
             for (final f in _leftOut(incoming, _lastFeatures)) f.id,
           };
         }
+        final seen = stored ?? _seen ?? const <FeatureState>[];
         final gone = {
           ...removed,
-          for (final f in stored ?? const <FeatureState>[])
+          for (final f in seen)
             if (_version(f) <= (leftOut[f.id] ?? -1)) f.id,
         };
         _removing.addAll([
-          for (final f in stored ?? const <FeatureState>[])
+          for (final f in seen)
             if (gone.contains(f.id)) f,
         ]);
-        final base = stored ?? _known ?? _lastFeatures;
+        final known = _known;
+        final base =
+            stored ??
+            (known == null
+                ? _lastFeatures
+                : _asSent(_merge(known, seen), known));
         if (base == null) {
           // the next full set from FeatureHub writes them all
           await _redis.unwatch();
@@ -814,7 +861,8 @@ class RedisFeatureStore implements SharedFeatureStore {
   Future<bool> _deleteFeature(String key, String? id) async {
     final stored = await _readFeatures();
     final removed = {
-      for (final f in stored ?? _lastFeatures ?? const <FeatureState>[])
+      for (final f
+          in stored ?? _seen ?? _lastFeatures ?? const <FeatureState>[])
         if (_isSame(f, key, id)) f.id,
     };
     if (stored != null) {

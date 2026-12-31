@@ -33,19 +33,25 @@ void main() {
 
   /// The interval FeatureHub asks for, in seconds.
   int? serverInterval;
+
+  /// Whether every request is answered 403.
+  var rejecting = false;
   late FeatureHubProvider provider;
 
   setUp(() async {
     requests = [];
     failures = {};
     serverInterval = null;
+    rejecting = false;
     server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
     server.listen((request) async {
       final header = request.headers.value('x-featurehub') ?? '';
       final plan = RegExp('plan=([a-z]+)').firstMatch(header)?[1] ?? 'none';
       requests.add((plan: plan, at: DateTime.now()));
       final left = failures[plan] ?? 0;
-      if (left > 0) {
+      if (rejecting) {
+        request.response.statusCode = 403;
+      } else if (left > 0) {
         failures[plan] = left - 1;
         request.response.statusCode = 503;
       } else {
@@ -168,6 +174,63 @@ void main() {
     for (final result in await Future.wait(waiting).timeout(_soon)) {
       expect(result.errorCode, ErrorCode.PROVIDER_NOT_READY);
     }
+  });
+
+  for (final when in ['while it initialises', 'once that has timed out']) {
+    test('a new plan, before any features and $when, is asked for and waited '
+        'for', () async {
+      failures['free'] = 100;
+      final started = make(
+        const Duration(minutes: 1),
+        wait: const Duration(milliseconds: 500),
+      ).initializeProvider(initial()).catchError((_) {});
+      if (when == 'once that has timed out') {
+        await started;
+      } else {
+        await Future<void>.delayed(const Duration(milliseconds: 200));
+      }
+      expect(requests.map((r) => r.plan), ['free']);
+      // the same one makes no request of its own
+      expect((await tofu('free')).errorCode, ErrorCode.PROVIDER_NOT_READY);
+      expect(requests, hasLength(1));
+      final [first, second] = await Future.wait([tofu('paid'), tofu('paid')]);
+      expect((first.value, second.value), ('for paid', 'for paid'));
+      expect(requests.map((r) => r.plan), ['free', 'paid']);
+      await started;
+      expect((await tofu('paid')).value, 'for paid');
+      expect(requests, hasLength(2));
+    });
+  }
+
+  test('a new plan that fails too, before any features, waits again', () async {
+    failures.addAll({'free': 100, 'paid': 2});
+    await make(
+      const Duration(milliseconds: 300),
+      wait: const Duration(milliseconds: 200),
+    ).initializeProvider(initial()).catchError((_) {});
+    final watch = Stopwatch()..start();
+    final early = await tofu('paid');
+    expect(early.errorCode, ErrorCode.PROVIDER_NOT_READY);
+    expect(early.value, 'the default');
+    expect(watch.elapsedMilliseconds, inInclusiveRange(150, 1000));
+    var last = early;
+    for (var i = 0; i < 8 && last.errorCode != null; i++) {
+      last = await tofu('paid');
+    }
+    expect(last.value, 'for paid');
+    expect(requests.where((r) => r.plan == 'paid'), hasLength(3));
+  });
+
+  test('a new plan that is rejected before any features is fatal', () async {
+    failures['free'] = 100;
+    await make(
+      const Duration(minutes: 1),
+      wait: const Duration(milliseconds: 300),
+    ).initializeProvider(initial()).catchError((_) {});
+    rejecting = true;
+    final result = await tofu('paid').timeout(_soon);
+    expect(result.errorCode, ErrorCode.PROVIDER_FATAL);
+    expect(result.value, 'the default');
   });
 
   test('shutting down ends an initialisation at once', () async {

@@ -26,6 +26,9 @@ class FakeRedis implements RedisCommands {
   /// Makes [setAll] throw, as a lost connection would.
   var failSetAll = false;
 
+  /// Makes [watch] throw.
+  var failWatch = false;
+
   /// Makes [get] throw.
   var failGet = false;
 
@@ -70,6 +73,7 @@ class FakeRedis implements RedisCommands {
 
   @override
   Future<void> watch(String key) async {
+    if (failWatch) throw StateError('connection lost');
     watchCalls++;
     _watched = key;
     _watchedVersion = _versions[key];
@@ -103,11 +107,15 @@ class _FixedTransport implements FeatureHubTransport {
   final ClientFeatureRepository repository;
   final List<FeatureState> features;
 
-  _FixedTransport(this.repository, this.features);
+  /// Whether it is rejected instead.
+  final bool rejected;
+
+  _FixedTransport(this.repository, this.features, {this.rejected = false});
 
   @override
-  Future<void> start() async =>
-      repository.notify(SSEResultState.features, features);
+  Future<void> start() async => rejected
+      ? repository.notify(SSEResultState.failure, null)
+      : repository.notify(SSEResultState.features, features);
 
   @override
   Future<void> contextChanged() async {}
@@ -498,6 +506,40 @@ void main() {
       });
     }
 
+    for (final when in ['before Redis has any', 'while it connects', 'twice']) {
+      test('does not undo a rename sent as a single feature before any full '
+          'set ($when)', () async {
+        final old = _feature('a', 1, key: 'fiona');
+        final renamed = _feature('a', 1, key: 'chago');
+        if (when == 'while it connects') {
+          external([old]);
+          redis.hold();
+          final attaching = store.attach(target());
+          repo.notify(SSEResultState.feature, renamed);
+          await _settle();
+          redis.release();
+          await attaching;
+        } else {
+          await store.attach(target());
+          if (when == 'twice') repo.notify(SSEResultState.feature, old);
+          repo.notify(SSEResultState.feature, renamed);
+        }
+        await _settle();
+        external([old, _feature('b', 1)]);
+        await store.refresh();
+        expect(repo.getString('key-b'), 'b-v1');
+        expect(
+          [repo.getString('fiona'), repo.getString('chago')],
+          [null, 'a-v1'],
+        );
+        // nor when what is remembered is written
+        redis.data.clear();
+        repo.notify(SSEResultState.feature, _feature('b', 2));
+        await _settle();
+        expect(stored().firstWhere((f) => f.id == 'a').key, 'chago');
+      });
+    }
+
     test('does nothing when Redis has not changed', () async {
       external([_feature('a', 1)]);
       await store.attach(target());
@@ -569,6 +611,40 @@ void main() {
       expect(storedVersions(), {'ling': 2});
       expect(held(), {'ling': 2});
     });
+
+    // conformance: redis-follows-first
+    for (final redisHas in ['nothing', 'the feature', 'an older one']) {
+      for (final older in [false, true]) {
+        test('${older ? 'an older copy' : 'the same version with a lock'} '
+            'sent after its full set ${older ? 'changes nothing' : 'is written'}'
+            ' (Redis has $redisHas)', () async {
+          if (redisHas != 'nothing') {
+            external([_feature('tofu', redisHas == 'the feature' ? 5 : 4)]);
+          }
+          redis.hold();
+          final attaching = store.attach(target());
+          repo.notify(SSEResultState.features, [
+            _feature('tofu', 5),
+            _feature('juad', 1),
+          ]);
+          final again = _feature('tofu', older ? 4 : 5)..l = true;
+          repo.notify(SSEResultState.feature, again);
+          await _settle();
+          redis.release();
+          await attaching;
+          await _settle();
+          final tofu = stored().firstWhere((f) => f.id == 'tofu');
+          expect(tofu.version, 5);
+          // (Redis's own copy is only replaced by a newer version)
+          expect(tofu.l, !older && redisHas != 'the feature');
+          await store.refresh();
+          expect(
+            repo.featureStates.firstWhere((f) => f.id == 'tofu').l,
+            !older,
+          );
+        });
+      }
+    }
 
     test('a single feature is kept with the stored ones', () async {
       external([_feature('ling', 1)]);
@@ -1575,6 +1651,48 @@ void main() {
   });
 
   // conformance: store-refused-stays-open
+  // featurehub-protocol.yaml transport.replaced_connection.stores
+  for (final before in [true, false]) {
+    test('works again once a connection rejected ${before ? 'before' : 'after'}'
+        ' its first features is replaced', () async {
+      final provider = FeatureHubProvider(
+        host: 'http://edge',
+        apiKey: _apiKey,
+        stores: [store],
+        waitForReady: const Duration(milliseconds: 50),
+        connectionFactory: (_) => FeatureHubConnection(
+          repository: repo,
+          sendContext: false,
+          transport: _FixedTransport(repo, [
+            if (!before) _feature('tofu', 1),
+          ], rejected: before),
+        ),
+      );
+      addTearDown(provider.shutdownProvider);
+      await provider
+          .initializeProvider(EvaluationContext(attributes: const {}))
+          .catchError((_) {});
+      if (!before) repo.notify(SSEResultState.failure, null);
+      await _settle();
+      expect(repo.connectionFailed, true);
+
+      final second = FeatureHubConnection(
+        repository: repo,
+        sendContext: false,
+        transport: _FixedTransport(repo, [_feature('tofu', 2)]),
+      );
+      await _settle();
+      await second.startAndWait(const Duration(seconds: 1));
+      await _settle();
+      expect({for (final f in stored()) f.id: f.version}, {'tofu': 2});
+
+      external([_feature('tofu', 3), _feature('juad', 1)]);
+      await store.refresh();
+      expect(repo.getString('key-tofu'), 'tofu-v3');
+      expect(repo.getString('key-juad'), 'juad-v1');
+    });
+  }
+
   test('a store given to a second provider goes on for the first', () async {
     external([_feature('ling', 1)]);
     FeatureHubProvider provider(String apiKey) => FeatureHubProvider(
@@ -1676,6 +1794,216 @@ void main() {
     );
     await store.attach(target());
     expect(held(), {'ling': 1});
+  });
+
+  // feature-store.yaml redis_store.attach.on_error.never_filled; conformance
+  // store-never-filled
+  group('a store that has never had features, the write of whose first set '
+      'was given up,', () {
+    final set = [_feature('tofu', 1), _feature('juad', 1), _feature('uni', 1)];
+
+    Future<void> givenUp() async {
+      await store.attach(target());
+      redis.failSetAll = true;
+      repo.notify(SSEResultState.features, set);
+      await _settle();
+      await expectLater(store.refresh(), throwsStateError);
+      expect(redis.data, isEmpty);
+    }
+
+    test('has it as it is by the time a refresh can write it', () async {
+      await givenUp();
+      repo.notify(SSEResultState.feature, _feature('tofu', 2));
+      repo.notify(SSEResultState.deleteFeature, _feature('uni', 1));
+      await _settle();
+      await expectLater(store.refresh(), throwsStateError);
+      expect(redis.data, isEmpty);
+
+      redis.failSetAll = false;
+      await store.refresh();
+      expect(
+        {for (final f in stored()) f.id: f.version},
+        {'tofu': 2, 'juad': 1},
+      );
+
+      // it has had features now: only an update writes them again
+      redis.data.clear();
+      await store.refresh();
+      expect(redis.data, isEmpty);
+    });
+
+    test('is not written if another process has stored features', () async {
+      await givenUp();
+      redis.failSetAll = false;
+      external([_feature('tofu', 3), _feature('fiona', 1)]);
+      final before = {...redis.data};
+      final writes = redis.setAllCalls;
+      await store.refresh();
+      await store.refresh();
+      expect(redis.data, before);
+      expect(redis.setAllCalls, writes);
+      expect(
+        {for (final f in repo.featureStates) f.id: f.version},
+        {'tofu': 3, 'juad': 1, 'uni': 1, 'fiona': 1},
+      );
+      redis.data.clear();
+      await store.refresh();
+      expect(redis.data, isEmpty);
+    });
+
+    test('is merged with features stored as it is written', () async {
+      await givenUp();
+      redis.failSetAll = false;
+      redis.beforeExec = () {
+        redis.beforeExec = null;
+        external([_feature('tofu', 3), _feature('fiona', 1)]);
+      };
+      await store.refresh();
+      expect(
+        {for (final f in stored()) f.id: f.version},
+        {'tofu': 3, 'juad': 1, 'uni': 1, 'fiona': 1},
+      );
+    });
+
+    for (final seenBy in ['the first', 'an update after it', 'a deletion']) {
+      test('is not written once $seenBy has read features there, though it '
+          'failed', () async {
+        if (seenBy == 'the first') {
+          await store.attach(target());
+          redis.failSetAll = true;
+          external([_feature('fiona', 1)]);
+          repo.notify(SSEResultState.features, set);
+        } else {
+          await givenUp();
+          external([_feature('fiona', 1)]);
+          seenBy == 'a deletion'
+              ? repo.notify(SSEResultState.deleteFeature, _feature('uni', 1))
+              : repo.notify(SSEResultState.feature, _feature('tofu', 2));
+        }
+        await _settle();
+        redis.data.clear();
+        redis.failSetAll = false;
+        await store.refresh();
+        expect(redis.data, isEmpty);
+      });
+    }
+
+    test('is not written once an empty set has been read there', () async {
+      await givenUp();
+      external([]);
+      repo.notify(SSEResultState.feature, _feature('tofu', 2));
+      await _settle();
+      redis.data.clear();
+      redis.failSetAll = false;
+      await store.refresh();
+      expect(redis.data, isEmpty);
+    });
+
+    for (final next in ['an update', 'a deletion', 'a full set']) {
+      test('is written by $next with what a failed write read there, though '
+          'it is emptied since', () async {
+        await givenUp();
+        external([
+          _feature('tofu', 3),
+          _feature('fiona', 1),
+          _feature('chago', 1),
+        ]);
+        repo.notify(SSEResultState.feature, _feature('juad', 2));
+        repo.notify(SSEResultState.deleteFeature, _feature('chago', 1));
+        await _settle();
+        redis.data.clear();
+        redis.failSetAll = false;
+        await store.refresh();
+        expect(redis.data, isEmpty);
+        final expected = {'tofu': 3, 'juad': 2, 'uni': 1, 'fiona': 1};
+        switch (next) {
+          case 'an update':
+            repo.notify(SSEResultState.feature, _feature('uni', 2));
+            expected['uni'] = 2;
+          case 'a deletion':
+            repo.notify(SSEResultState.deleteFeature, _feature('fiona', 1));
+            expected.remove('fiona');
+          default:
+            repo.notify(SSEResultState.features, [
+              _feature('tofu', 1),
+              _feature('juad', 2),
+              _feature('uni', 1),
+            ]);
+        }
+        await _settle();
+        expect({for (final f in stored()) f.id: f.version}, expected);
+      });
+    }
+
+    test('sent while the store connects, is tried until it is written, though '
+        'others were read there and lost', () async {
+      redis
+        ..hold()
+        ..failSetAll = true;
+      final attaching = store.attach(target());
+      repo.notify(SSEResultState.features, set);
+      await _settle();
+      redis.release();
+      await attaching;
+      await _settle();
+      external([_feature('fiona', 1)]);
+      await expectLater(store.refresh(), throwsStateError);
+      redis.data.clear();
+      redis.failSetAll = false;
+      await store.refresh();
+      expect({
+        for (final f in stored()) f.id,
+      }, containsAll(['tofu', 'juad', 'uni']));
+      redis.data.clear();
+      await store.refresh();
+      expect(redis.data, isEmpty);
+    });
+
+    for (final failing in ['before it reads', 'as it writes', 'by another']) {
+      test('sent while the store connects, keeps what another process then '
+          'stores (given up $failing)', () async {
+        final set = [_feature('ling', 1), _feature('orm', 1)];
+        final tofu = _feature('tofu', 1);
+        redis.hold();
+        final attaching = store.attach(target());
+        repo.notify(SSEResultState.features, set);
+        await _settle();
+        if (failing == 'before it reads') redis.failWatch = true;
+        if (failing == 'as it writes') redis.failSetAll = true;
+        if (failing == 'by another') {
+          // (between two attempts of one write)
+          redis.beforeExec = () {
+            redis.beforeExec = null;
+            external([tofu]);
+          };
+        }
+        redis.release();
+        await attaching;
+        await _settle();
+        if (failing != 'by another') {
+          expect(redis.data, isEmpty);
+          redis.failWatch = redis.failSetAll = false;
+          external([...set, tofu]);
+        }
+        await store.refresh();
+        await store.refresh();
+        expect({for (final f in stored()) f.id}, {'ling', 'orm', 'tofu'});
+        expect(
+          {for (final f in repo.featureStates) f.id},
+          {'ling', 'orm', 'tofu'},
+        );
+      });
+    }
+
+    test('stays empty with only a single feature', () async {
+      await store.attach(target());
+      redis.failSetAll = true;
+      repo.notify(SSEResultState.feature, _feature('tofu', 1));
+      await _settle();
+      redis.failSetAll = false;
+      await store.refresh();
+      expect(redis.data, isEmpty);
+    });
   });
 
   // feature-store.yaml redis_store.on_update.FeaturesReceived

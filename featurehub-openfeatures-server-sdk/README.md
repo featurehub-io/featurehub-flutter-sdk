@@ -314,7 +314,9 @@ and [writing your own transport](../featurehub-openfeatures-common/README.md#wri
 change. A lost connection that is being re-established is not reported: the
 provider stays ready, and the features arrive again on reconnection. If
 FeatureHub rejects the API key before any features, initialization fails
-with `PROVIDER_ERROR` (`PROVIDER_FATAL`).
+with `PROVIDER_ERROR` (`PROVIDER_FATAL`), and OpenFeature gives every flag its
+default value until
+[another connection is made in its place](../featurehub-openfeatures-common/README.md#replacing-a-connection).
 
 Any permanent stop after features have arrived (FeatureHub rejecting the key,
 or the environment going stale) is reported as `PROVIDER_STALE`, once; flags keep resolving from the last features. With a server-evaluated

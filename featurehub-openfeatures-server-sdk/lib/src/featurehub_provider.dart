@@ -570,7 +570,8 @@ class FeatureHubProvider
   Stream<ProviderLifecycleEvent> get providerEvents => _events.stream;
 
   /// The repository features are resolved from, once initialized.
-  ClientFeatureRepository? get repository => _connection?.repository;
+  ClientFeatureRepository? get repository =>
+      _connection?.repository ?? _rejectedRepository;
 
   bool _catchAndReleaseMode;
 
@@ -697,6 +698,7 @@ class FeatureHubProvider
       }
     }
 
+    _forgetRejected();
     // a read-only provider that was not ready in time is still attached
     final retained = readOnly ? _connection : null;
     // any other is replaced, along with what its stores follow
@@ -731,42 +733,24 @@ class FeatureHubProvider
       for (final interceptor in interceptors) {
         connection.repository.addValueInterceptor(interceptor);
       }
-      // stores first, so the features they hold are available straight away
-      for (final store in stores) {
-        if (_shutDown) break;
-        // (closed with the provider, also while it is still attaching)
-        _attached.add(store);
-        try {
-          await store.attach(
-            FeatureStoreTarget(
-              repository: connection.repository,
-              host: host,
-              apiKey: apiKey,
-              featuresUrl: featuresUrl,
-              sendsContext: !clientEvaluated,
-              contextHeader: initialContext != null
-                  ? initialContext.header
-                  : connection.repository.clientContext.generateHeader(),
-              readOnly: readOnly,
-            ),
-          );
-          // shut down meanwhile: it is closed again
-          if (_shutDown) _attached.add(store);
-        } catch (e, s) {
-          _attached.remove(store);
-          _log.warning('A FeatureHub store failed to attach', safeError(e), s);
-        }
-      }
+      await _attachStores(
+        connection,
+        initialContext != null
+            ? initialContext.header
+            : connection.repository.clientContext.generateHeader(),
+      );
     }
 
     var readiness = Readyness.NotReady;
     if (!_shutDown) {
       try {
-        readiness = await connection.startAndWait(
+        final started = connection.startAndWait(
           waitForReady,
           context: initialContext,
           userKnown: false,
         );
+        _awaiting = true;
+        readiness = await started;
       } catch (e, s) {
         // a transport of the application's own (the built-in ones retry)
         if (!_shutDown) {
@@ -812,19 +796,12 @@ class FeatureHubProvider
         errorCode: fatal ? ErrorCode.PROVIDER_FATAL : ErrorCode.GENERAL,
       );
       if (fatal) {
-        await _abandon(connection);
+        await _reject(connection);
       } else {
         // the features may still arrive
         await _lateReady?.cancel();
         if (!_shutDown) {
-          _lateReady = connection.repository.readynessStream
-              .where((r) => r == Readyness.Ready || r == Readyness.Failed)
-              .take(1)
-              .listen(
-                (r) => r == Readyness.Ready
-                    ? _becomeReady(connection)
-                    : _rejectedLate(connection),
-              );
+          _awaitFeatures(connection);
         }
       }
       throw ProviderException(
@@ -868,6 +845,98 @@ class FeatureHubProvider
     throw ProviderException(message, code: ErrorCode.PROVIDER_FATAL);
   }
 
+  /// Attaches the stores, before the connection starts, so that the
+  /// features they hold are available straight away.
+  Future<void> _attachStores(
+    FeatureHubConnection connection,
+    String? contextHeader,
+  ) async {
+    for (final store in stores) {
+      if (_shutDown) break;
+      // (closed with the provider, also while it is still attaching)
+      _attached.add(store);
+      try {
+        await store.attach(
+          FeatureStoreTarget(
+            repository: connection.repository,
+            host: host,
+            apiKey: apiKey,
+            featuresUrl: featuresUrl,
+            sendsContext: !clientEvaluated,
+            contextHeader: contextHeader,
+            readOnly: readOnly,
+          ),
+        );
+        // shut down meanwhile: it is closed again
+        if (_shutDown) _attached.add(store);
+      } catch (e, s) {
+        _attached.remove(store);
+        _log.warning('A FeatureHub store failed to attach', safeError(e), s);
+      }
+    }
+  }
+
+  /// The features may still arrive: the provider is ready once they do.
+  void _awaitFeatures(FeatureHubConnection connection) {
+    _awaiting = true;
+    _lateReady = connection.repository.readynessStream
+        .where(
+          (r) =>
+              r == Readyness.Ready ||
+              r == Readyness.Failed ||
+              // (it stopped with its first features)
+              r == Readyness.Stale &&
+                  (connection.connectionFailed || connection.environmentStale),
+        )
+        .take(1)
+        .listen(
+          (r) => r == Readyness.Failed
+              ? _rejectedLate(connection)
+              : _becomeReady(connection),
+        );
+  }
+
+  /// The repository of the connection that was rejected before any features,
+  /// for which the application may make another.
+  ClientFeatureRepository? _rejectedRepository;
+  StreamSubscription<bool>? _replaced;
+
+  /// The connection was rejected before any features, which is fatal: closes
+  /// it, and what was opened with it. If the application makes another in its
+  /// place, the provider goes on with that one. It is then only in error,
+  /// as OpenFeature gives a fatal provider no resolutions, and with passive
+  /// polling only those ask FeatureHub again.
+  Future<void> _reject(FeatureHubConnection connection) async {
+    await _abandon(connection);
+    if (_shutDown) return;
+    final repository = _rejectedRepository = connection.repository;
+    _replaced = repository.connectionFailedStream
+        .where((failed) => !failed)
+        .take(1)
+        .listen((_) async {
+          final other = FeatureHubConnection.openFor(repository);
+          if (other == null) return;
+          _forgetRejected();
+          _connection = other;
+          _emit(
+            ProviderLifecycleEventType.PROVIDER_ERROR,
+            '${other.sourceDescription} has not given its features yet: another '
+            'connection has replaced the one that was rejected.',
+            errorCode: ErrorCode.GENERAL,
+          );
+          await _attachStores(other, repository.clientContext.generateHeader());
+          if (!_shutDown && identical(_connection, other)) {
+            _awaitFeatures(other);
+          }
+        });
+  }
+
+  void _forgetRejected() {
+    _replaced?.cancel();
+    _replaced = null;
+    _rejectedRepository = null;
+  }
+
   /// The source rejected the provider after initialization had timed out.
   Future<void> _rejectedLate(FeatureHubConnection connection) async {
     if (_shutDown) return;
@@ -876,13 +945,14 @@ class FeatureHubProvider
       _rejected(connection),
       errorCode: ErrorCode.PROVIDER_FATAL,
     );
-    await _abandon(connection);
+    await _reject(connection);
   }
 
   /// Closes what an initialization that failed has opened.
   Future<void> _abandon(FeatureHubConnection connection) async {
+    _forgetRejected();
     _connection = null;
-    _ready = false;
+    _ready = _awaiting = _changedBeforeReady = false;
     _lateReady?.cancel();
     _lateReady = null;
     _tracker?.cancel();
@@ -955,6 +1025,7 @@ class FeatureHubProvider
   Future<void> shutdownProvider() async {
     _shutDown = true;
     _ready = false;
+    _forgetRejected();
     await _lateReady?.cancel();
     _lateReady = null;
     await _tracker?.cancel();
@@ -1014,7 +1085,8 @@ class FeatureHubProvider
     final connection = _current();
     final FeatureHubResolution<T> resolution;
 
-    if (connection == null || !_ready) {
+    if (connection == null ||
+        !_ready && !_asksBeforeReady(connection, context)) {
       // passive polling: nothing else asks again for features that did not
       // arrive in time
       if (connection != null && _lateReady != null) {
@@ -1058,6 +1130,8 @@ class FeatureHubProvider
           _ContextNotReady.unavailable => contextUnavailableResolution(
             defaultValue,
           ),
+          _ContextNotReady.none => notReadyResolution(defaultValue),
+          _ContextNotReady.rejected => fatalResolution(defaultValue),
           _ => throw StateError('unexpected $evaluation'),
         };
       } on InvalidContextException catch (e) {
@@ -1074,6 +1148,32 @@ class FeatureHubProvider
 
     return _result(flagKey, resolution);
   }
+
+  /// Whether a resolution with [context] waits for its features though there
+  /// have been none yet: with a server-evaluated key, one whose context is not
+  /// the one being waited for asks for its own, and those after it wait too.
+  bool _asksBeforeReady(
+    FeatureHubConnection connection,
+    Map<String, dynamic>? context,
+  ) {
+    if (clientEvaluated || !_awaiting) return false;
+    if (connection.repository.readyness == Readyness.Failed) return false;
+    try {
+      final mapped = mapEvaluationContext(context);
+      _checkUser(mapped.userkey);
+      return _changedBeforeReady |= !connection.isCurrentContext(mapped);
+    } on InvalidContextException {
+      return false;
+    }
+  }
+
+  /// Whether the connection has been started, or replaced one that had been,
+  /// and its first features may come.
+  bool _awaiting = false;
+
+  /// Whether a resolution has asked for another context than initialization's
+  /// before any features have come.
+  bool _changedBeforeReady = false;
 
   /// Passive polling: refreshes features that are out of date, waiting for at
   /// most [waitForReady] from when the refresh started. The features held are
@@ -1115,6 +1215,13 @@ class FeatureHubProvider
       // once the source has stopped for good, nothing is fetched: the last
       // features serve only the context they belong to
       await connection.setContext(context, waitForReady, askAgain: false);
+      switch (connection.repository.readyness) {
+        case Readyness.NotReady:
+          return _ContextNotReady.none;
+        case Readyness.Failed:
+          return _ContextNotReady.rejected;
+        case Readyness.Ready || Readyness.Stale:
+      }
       if (connection.contextChangePending) return _ContextNotReady.pending;
       if (connection.contextUnavailable) return _ContextNotReady.unavailable;
       return connection.repository.evaluate(flagKey);
@@ -1157,4 +1264,10 @@ enum _ContextNotReady {
 
   /// The source stopped for good with another context's features.
   unavailable,
+
+  /// There have been none at all yet.
+  none,
+
+  /// The source rejected the request before there were any.
+  rejected,
 }

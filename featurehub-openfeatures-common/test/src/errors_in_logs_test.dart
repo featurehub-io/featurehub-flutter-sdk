@@ -11,7 +11,7 @@ import 'dart:io';
 import 'package:featurehub_client_api/api.dart';
 import 'package:featurehub_openfeatures_common/featurehub_openfeatures_common.dart';
 import 'package:featurehub_openfeatures_common/src/transport/safe_text.dart'
-    show withSafeErrors;
+    show safeText, withSafeErrors;
 import 'package:featurehub_sse_client/featurehub_sse_client.dart'
     show ReconnectPolicy;
 import 'package:logging/logging.dart';
@@ -118,6 +118,26 @@ void main() {
       });
     }
   });
+
+  for (final quote in ['"', "'", '<', '>']) {
+    for (final url in ['http://edge/juad', 'edge/features/juad', 'edge/juad']) {
+      test('a $quote in the query of $url does not end what is left out', () {
+        for (final text in [
+          'no answer from $url?a=$quote&token=lingling',
+          'no answer from $quote$url?a=${quote}isaan$quote&token=lingling$quote now',
+          'x=${quote}http://edge/$quote,token=lingling',
+        ]) {
+          final safe = safeText(text);
+          expect(safe, isNot(contains('lingling')));
+          expect(safe, isNot(contains('isaan')));
+        }
+        expect(
+          safeText('from ${quote}http://edge:80$quote now'),
+          contains('http://edge:80'),
+        );
+      });
+    }
+  }
 
   test('a timeout whose message is not safe is still a timeout', () async {
     const limit = Duration(seconds: 1);

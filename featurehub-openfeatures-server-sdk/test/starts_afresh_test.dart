@@ -8,9 +8,11 @@ import 'dart:io';
 import 'package:featurehub_client_api/api.dart' show SSEResultState;
 import 'package:featurehub_openfeatures_server_sdk/featurehub_openfeatures_server_sdk.dart';
 import 'package:featurehub_openfeatures_common/featurehub_openfeatures_common.dart'
-    show FeatureHubConnection, Readyness;
+    show ClientFeatureRepository, FeatureHubConnection, Readyness;
+import 'package:featurehub_openfeatures_common/src/transport/polling_limits.dart';
 import 'package:openfeature_dart_server_sdk/evaluation_context.dart';
 import 'package:openfeature_dart_server_sdk/feature_provider.dart';
+import 'package:openfeature_dart_server_sdk/open_feature_api.dart';
 import 'package:openfeature_dart_server_sdk/provider_lifecycle.dart';
 import 'package:test/test.dart';
 
@@ -150,4 +152,164 @@ void main() {
       }
     }
   }
+
+  // providers.events: rejected before any features, then replaced
+  for (final late in [false, true]) {
+    for (final next in ['features', 'a 503 first', 'a 403', 'held back']) {
+      test(
+        'rejected before any features${late ? ', once it has timed out' : ''}'
+        ', it is only in error once replaced, by one with $next',
+        () async {
+          const interval = Duration(milliseconds: 100);
+          enablePollingTestMode();
+          FeatureHubConnection connect([ClientFeatureRepository? repository]) =>
+              FeatureHubConnection(
+                host: 'http://127.0.0.1:${server.port}',
+                apiKey: 'default/env/key',
+                repository: repository,
+                mode: FeatureHubUpdateMode.passivePolling,
+                pollInterval: interval,
+              );
+          final provider = FeatureHubProvider(
+            host: 'http://127.0.0.1:${server.port}',
+            apiKey: 'default/env/key',
+            mode: FeatureHubUpdateMode.passivePolling,
+            pollInterval: interval,
+            waitForReady: const Duration(milliseconds: 250),
+            catchAndReleaseMode: next == 'held back',
+            connectionFactory: (_) => connect(),
+          );
+          addTearDown(provider.shutdownProvider);
+          final events = <Object?>[];
+          provider.providerEvents.listen(
+            (e) => events.add(e.errorCode ?? e.type),
+          );
+          Future<Object?> read() async => (await provider.getStringFlag(
+            'tofu',
+            'uni',
+            context: {'targetingKey': 'ling', 'plan': 'free'},
+          )).value;
+
+          statuses = late ? [503, 503, 503, 503, 503] : [403];
+          await provider.initializeProvider(_plan('free')).catchError((_) {});
+          if (late) {
+            expect(events, [ErrorCode.GENERAL]);
+            events.clear();
+            provider.repository!.notify(SSEResultState.failure, null);
+          }
+          await pumpEventQueue();
+          expect(events, [ErrorCode.PROVIDER_FATAL]);
+          events.clear();
+
+          statuses = switch (next) {
+            'a 503 first' => [503],
+            'a 403' => [403],
+            _ => [],
+          };
+          final repository = provider.repository!;
+          final second = connect(repository);
+          await pumpEventQueue();
+          expect(events, [ErrorCode.GENERAL]);
+          await second.startAndWait(const Duration(milliseconds: 50));
+          if (next == 'a 503 first') {
+            await Future<void>.delayed(interval * 1.5);
+            await read();
+            await Future<void>.delayed(interval);
+          }
+          await pumpEventQueue();
+          if (next == 'a 403') {
+            expect(events, [ErrorCode.GENERAL, ErrorCode.PROVIDER_FATAL]);
+            // and again
+            connect(repository);
+            await pumpEventQueue();
+            expect(events.last, ErrorCode.GENERAL);
+            return;
+          }
+          expect(events, [
+            ErrorCode.GENERAL,
+            ProviderLifecycleEventType.PROVIDER_READY,
+          ]);
+          expect(await read(), 'free');
+
+          // the provider closes it
+          await provider.shutdownProvider();
+          expect(FeatureHubConnection.openFor(repository), isNull);
+        },
+      );
+    }
+  }
+
+  test('through OpenFeature, flags resolve once a rejected connection is '
+      'replaced', () async {
+    await OpenFeatureAPI.resetInstance();
+    addTearDown(OpenFeatureAPI.resetInstance);
+    final api = OpenFeatureAPI();
+    final provider = FeatureHubProvider(
+      host: 'http://127.0.0.1:${server.port}',
+      apiKey: 'default/env/key',
+      mode: FeatureHubUpdateMode.passivePolling,
+      pollInterval: const Duration(minutes: 1),
+    );
+    addTearDown(provider.shutdownProvider);
+    api.setGlobalContext(
+      OpenFeatureEvaluationContext({'targetingKey': 'ling', 'plan': 'free'}),
+    );
+    statuses = [403];
+    await api.setProviderAndWait(provider).catchError((_) {});
+    final client = api.getClient('fwend');
+    Future<Object?> read() async =>
+        client.getStringFlag('tofu', defaultValue: 'uni');
+    expect(await read(), 'uni');
+    // the next connection's first request fails, and a flag read asks again
+    enablePollingTestMode();
+    statuses = [503];
+    final second = FeatureHubConnection(
+      host: 'http://127.0.0.1:${server.port}',
+      apiKey: 'default/env/key',
+      mode: FeatureHubUpdateMode.passivePolling,
+      pollInterval: const Duration(milliseconds: 50),
+      repository: provider.repository,
+    );
+    await second.start();
+    await Future<void>.delayed(const Duration(milliseconds: 100));
+    await read();
+    await Future<void>.delayed(const Duration(milliseconds: 100));
+    expect(await read(), 'free');
+  });
+
+  test(
+    'shut down, a provider that was rejected reports nothing more',
+    () async {
+      late ClientFeatureRepository repository;
+      final provider = FeatureHubProvider(
+        connectionFactory: (_) {
+          final made = FeatureHubConnection(
+            host: 'http://127.0.0.1:${server.port}',
+            apiKey: 'default/env/key',
+            mode: FeatureHubUpdateMode.passivePolling,
+          );
+          repository = made.repository;
+          return made;
+        },
+        host: 'http://127.0.0.1:${server.port}',
+        apiKey: 'default/env/key',
+      );
+      statuses = [403];
+      await provider.initializeProvider(_plan('free')).catchError((_) {});
+      final events = <Object?>[];
+      provider.providerEvents.listen((e) => events.add(e.type));
+      await provider.shutdownProvider();
+      final second = FeatureHubConnection(
+        host: 'http://127.0.0.1:${server.port}',
+        apiKey: 'default/env/key',
+        mode: FeatureHubUpdateMode.passivePolling,
+        repository: repository,
+      );
+      addTearDown(second.close);
+      await second.startAndWait(_wait);
+      await pumpEventQueue();
+      expect(events, isEmpty);
+      expect(FeatureHubConnection.openFor(repository), second);
+    },
+  );
 }

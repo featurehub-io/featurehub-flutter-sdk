@@ -23,6 +23,12 @@
 - A `readTimeout` option for streaming connections.
 - A provider that is stale, as its source stopped for good, reports `PROVIDER_READY`
   again once another connection has replaced that one and its features arrive.
+- A provider whose connection was rejected before any features goes on with
+  another that replaces it: it reports `PROVIDER_ERROR`, no longer fatal, and `PROVIDER_READY`
+  once the features arrive.
+- With a server-evaluated key, a flag read with a changed context before any
+  features have come asks for that context's features and waits for them, up to
+  `waitForReady`, rather than returning the default at once.
 - Initialisation succeeds with readiness Stale only when the source has
   stopped for good (READY, then STALE); Stale only because a context change is
   in progress is a timeout (ERROR, GENERAL).
