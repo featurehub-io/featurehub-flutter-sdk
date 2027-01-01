@@ -23,7 +23,8 @@
   alone, read every 5 seconds by default and never written.
 - A refresh does not undo a rename (or a change of type) that FeatureHub has
   sent, in a full set or alone: neither gives the feature a new version, so
-  Redis may still have it as it was.
+  Redis may still have it as it was. One that another process wrote is used, for
+  a feature FeatureHub has not sent this process.
 - Reconnects when a connection fails (`ReconnectingRedisCommands`).
   `RedisFeatureStore.lazy` connects when the store is attached, so Redis need
   not be reachable at the start; what FeatureHub sent meanwhile is written once

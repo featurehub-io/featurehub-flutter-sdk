@@ -523,6 +523,34 @@ void main() {
       });
     }
 
+    for (final sends in [false, true]) {
+      test(
+        'takes a rename another process wrote, of a feature FeatureHub has '
+        'not sent this one${sends ? ', though it has sent another' : ''}',
+        () async {
+          external([_feature('a', 1, key: 'fiona'), _feature('b', 1)]);
+          await store.attach(target());
+          if (sends) {
+            repo.notify(SSEResultState.feature, _feature('b', 2));
+            await _settle();
+          }
+          final renamed = _feature('a', 1, key: 'chago');
+          external([renamed, _feature('b', 3)]);
+          await store.refresh();
+          expect(repo.getString('key-b'), 'b-v3');
+          expect(
+            [repo.getString('fiona'), repo.getString('chago')],
+            [null, 'a-v1'],
+          );
+          // and it is what is written if Redis loses them
+          redis.data.clear();
+          repo.notify(SSEResultState.feature, _feature('b', 4));
+          await _settle();
+          expect(stored().firstWhere((f) => f.id == 'a').key, 'chago');
+        },
+      );
+    }
+
     for (final when in ['before Redis has any', 'while it connects', 'twice']) {
       test('does not undo a rename sent as a single feature before any full '
           'set ($when)', () async {
