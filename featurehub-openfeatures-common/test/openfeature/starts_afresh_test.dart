@@ -23,6 +23,14 @@ const _settle = Duration(milliseconds: 60);
 MappedContext _plan(String plan) =>
     mapEvaluationContext({'targetingKey': 'ling', 'plan': plan});
 
+Map<String, Object?> _tofu(String value, int version) => {
+  'id': '1',
+  'key': 'tofu',
+  'version': version,
+  'type': 'STRING',
+  'value': value,
+};
+
 void main() {
   late HttpServer server;
   late ClientFeatureRepository repo;
@@ -341,6 +349,103 @@ void main() {
     });
   }
 
+  test('a plan changed once stopped is the one the new connection knows it '
+      'asked for', () async {
+    final first = await stopped(403);
+    await first.setContext(_plan('paid'), _wait);
+    final second = connect();
+    await second.startAndWait(_wait);
+    expect(second.isCurrentContext(_plan('paid')), true);
+    await second.setContext(_plan('paid'), _wait);
+    expect(contexts, hasLength(2));
+    // the free plan's features are not held any more
+    await second.setContext(_plan('free'), _wait);
+    expect(contexts, hasLength(3));
+    expect(repo.getString('tofu'), 'free');
+  });
+
+  for (final when in ['while', 'after']) {
+    test('a plan changed through the old connection $when it is replaced goes '
+        'to the new one', () async {
+      final first = await stopped(403);
+      final changes = <Future<void>>[];
+      final second = FeatureHubConnection(
+        repository: repo,
+        transportFactory: (target) {
+          if (when == 'while') {
+            changes.add(first.setContext(_plan('paid'), _wait));
+          }
+          return FeatureHubPollingTransport(
+            FeatureHubTransportTarget(
+              repository: target.repository,
+              host: 'http://127.0.0.1:${server.port}',
+              apiKey: 'default/env/key',
+              mode: FeatureHubUpdateMode.passivePolling,
+              pollInterval: const Duration(minutes: 1),
+              sendsContext: true,
+            ),
+          );
+        },
+      );
+      addTearDown(second.close);
+      await second.startAndWait(_wait);
+      if (when == 'after') await first.setContext(_plan('paid'), _wait);
+      await Future.wait(changes);
+      expect(repo.getString('tofu'), 'paid');
+      expect(repo.readyness, Readyness.Ready);
+      expect(second.isCurrentContext(_plan('paid')), true);
+      expect(contexts.last, 'plan=paid,userkey=ling');
+      expect(contexts, hasLength(when == 'while' ? 2 : 3));
+    });
+  }
+
+  for (final stale in [false, true]) {
+    test('what a transport reports while it is made is of the new connection '
+        '(${stale ? 'stale' : 'failed'})', () async {
+      await stopped(403);
+      listen();
+      await pumpEventQueue();
+      told.clear();
+      final second = FeatureHubConnection(
+        repository: repo,
+        transportFactory: (target) {
+          stale
+              ? target.repository.markEnvironmentStale()
+              : target.repository.notify(SSEResultState.failure, null);
+          return _Idle();
+        },
+      );
+      addTearDown(second.close);
+      expect(repo.connectionFailed, !stale);
+      expect(repo.environmentStale, stale);
+      expect(repo.readyness, Readyness.Stale);
+      await pumpEventQueue();
+      expect(
+        told,
+        containsAllInOrder(['failed false', if (!stale) 'failed true']),
+      );
+      expect(told, contains(stale ? 'stale true' : 'failed true'));
+    });
+  }
+
+  test('nor does one that reports a failure, and then cannot be made, change '
+      'anything', () async {
+    final first = connect();
+    await first.startAndWait(_wait, context: _plan('free'));
+    expect(
+      () => FeatureHubConnection(
+        repository: repo,
+        transportFactory: (target) {
+          target.repository.notify(SSEResultState.failure, null);
+          throw StateError('chago');
+        },
+      ),
+      throwsStateError,
+    );
+    expect(repo.connectionFailed, false);
+    expect(repo.readyness, Readyness.Ready);
+  });
+
   // an application may give the same transport each time
   for (final closed in ['before', 'by being replaced', 'again afterwards']) {
     test('a transport used again, its first connection closed $closed, still '
@@ -409,6 +514,736 @@ void main() {
     }
   }
 
+  for (final started in ['before', 'after']) {
+    test('replaced again by a listener told of it, $started it is started: the '
+        'newest has the context, the changes and the reads', () async {
+      statuses = [403];
+      final first = connect();
+      await first.startAndWait(_wait, context: _plan('free'));
+      expect(repo.readyness, Readyness.Failed);
+      late FeatureHubConnection newest;
+      repo.readynessStream.where((r) => r == Readyness.NotReady).take(1).listen(
+        (_) {
+          newest = connect(interval: const Duration(seconds: 5));
+          newest.start();
+        },
+      );
+      final mode = FeatureHubUpdateMode.activePolling;
+      final second = connect(mode: mode);
+      if (started == 'after') await pumpEventQueue();
+      await second.startAndWait(_wait, context: _plan('paid'));
+      await Future<void>.delayed(_settle);
+      expect(FeatureHubConnection.openFor(repo), newest);
+      expect(repo.readyness, Readyness.Ready);
+      expect(repo.getString('tofu'), 'paid');
+      expect(newest.isCurrentContext(_plan('paid')), true);
+      for (final old in [first, second]) {
+        final plan = old == first ? 'gold' : 'free';
+        await old.setContext(_plan(plan), _wait);
+        expect(repo.getString('tofu'), plan);
+        expect(contexts.last, 'plan=$plan,userkey=ling');
+      }
+    });
+  }
+
+  for (final held in [true, false]) {
+    test('an application\'s own, whose first attempt fails, is told the '
+        'context again (${held ? 'with' : 'before any'} features)', () async {
+      final FeatureHubConnection first;
+      if (held) {
+        first = await stopped(403);
+      } else {
+        statuses = [403];
+        first = connect();
+        await first.startAndWait(_wait, context: _plan('free'));
+      }
+      await first.setContext(_plan('paid'), _wait);
+      final transport = _FailsFirst(changes: held ? 1 : 0);
+      final second = FeatureHubConnection(
+        repository: repo,
+        transportFactory: (target) => transport..target = target,
+      );
+      addTearDown(second.close);
+      await expectLater(second.startAndWait(_wait), throwsStateError);
+      expect(repo.readyness, held ? Readyness.Stale : Readyness.NotReady);
+      expect(await second.setContext(_plan('paid'), _wait), Readyness.Ready);
+      expect(repo.getString('tofu'), 'paid');
+    });
+  }
+
+  test('a plan changed and changed back while it is stopped is asked for once, '
+      'and those held are its own', () async {
+    final first = await stopped(403);
+    await first.setContext(_plan('paid'), _wait);
+    await first.setContext(_plan('free'), _wait);
+    final second = connect();
+    expect(second.contextChangePending, false);
+    expect(await second.startAndWait(_wait), Readyness.Ready);
+    expect(contexts.skip(1), ['plan=free,userkey=ling']);
+    expect(repo.getString('tofu'), 'free');
+    await second.setContext(_plan('paid'), _wait);
+    expect(repo.getString('tofu'), 'paid');
+  });
+
+  // conformance: replaced-while-being-made
+  for (final same in [false, true]) {
+    test(
+      'one that fails while it is made, and is replaced by a listener, is '
+      'closed${same ? ', unless its transport is used again' : ''}',
+      () async {
+        final first = connect();
+        await first.startAndWait(_wait, context: _plan('free'));
+        final older = _Reused()..open = true;
+        final newer = same ? older : _Reused();
+        late FeatureHubConnection newest;
+        repo.connectionFailedStream.where((f) => f).take(1).listen((_) {
+          newest = FeatureHubConnection(
+            repository: repo,
+            transportFactory: (target) => newer..target = target,
+          );
+        });
+        FeatureHubConnection(
+          repository: repo,
+          transportFactory: (target) {
+            target.repository.notify(SSEResultState.failure, null);
+            return older..target = target;
+          },
+        );
+        await pumpEventQueue();
+        addTearDown(newest.close);
+        expect(FeatureHubConnection.openFor(repo), newest);
+        expect(repo.connectionFailed, false);
+        expect(older.open, same);
+        await newest.startAndWait(_wait);
+        expect(newer.open, true);
+        await first.setContext(_plan('paid'), _wait);
+        expect(repo.getString('tofu'), 'paid');
+      },
+    );
+  }
+
+  test(
+    'one that brings features and then cannot be made changes nothing',
+    () async {
+      await stopped(403);
+      expect(
+        () => FeatureHubConnection(
+          repository: repo,
+          transportFactory: (target) {
+            target.repository.notify(SSEResultState.features, [
+              _tofu('mapo', 9),
+            ]);
+            throw StateError('chago');
+          },
+        ),
+        throwsStateError,
+      );
+      expect(repo.connectionFailed, true);
+      expect(repo.readyness, Readyness.Stale);
+      expect(repo.getString('tofu'), 'free');
+    },
+  );
+
+  for (final released in [false, true]) {
+    test('features held back by one that is replaced do not make it Ready'
+        '${released ? ', but released ones do' : ''}', () async {
+      repo.catchAndReleaseMode = true;
+      await stopped(403);
+      final second = connect();
+      expect(await second.startAndWait(_wait), Readyness.Ready);
+      if (released) await repo.release();
+      final third = connect();
+      expect(repo.readyness, released ? Readyness.Ready : Readyness.Stale);
+      expect(await third.startAndWait(_wait), Readyness.Ready);
+      await repo.release();
+      await Future<void>.delayed(_settle);
+      await repo.release();
+      expect(repo.feature('tofu').version, 3);
+    });
+  }
+
+  for (final caught in [false, true]) {
+    test('features a store brings after it is rejected make its replacement '
+        'Stale${caught ? ', in catch and release mode' : ''}', () async {
+      repo.catchAndReleaseMode = caught;
+      statuses = [403];
+      final first = connect();
+      await first.startAndWait(_wait, context: _plan('free'));
+      listen();
+      await pumpEventQueue();
+      repo.notify(SSEResultState.features, [
+        _tofu('stored', 0),
+      ], source: 'fiona-store');
+      expect(repo.readyness, Readyness.Failed);
+      final second = connect();
+      expect(repo.readyness, Readyness.Stale);
+      expect(repo.getString('tofu'), 'stored');
+      expect(await second.startAndWait(_wait), Readyness.Ready);
+      expect(repo.getString('tofu'), 'free');
+      await pumpEventQueue();
+      expect(told.whereType<Readyness>(), [
+        Readyness.Failed,
+        Readyness.Stale,
+        Readyness.Ready,
+      ]);
+    });
+  }
+
+  // conformance: transport-context-again
+  test('a transport that fails when told the context is told it again when it '
+      'is next given, not before', () async {
+    final transport = _FailsFirst(changes: 1, starts: true);
+    final connection = FeatureHubConnection(
+      repository: repo,
+      transportFactory: (target) => transport..target = target,
+    );
+    addTearDown(connection.close);
+    await connection.startAndWait(_wait, context: _plan('free'));
+    await expectLater(
+      connection.setContext(_plan('paid'), _wait),
+      throwsStateError,
+    );
+    await connection.refreshIfStale();
+    await connection.setContext(_plan('paid'), Duration.zero, askAgain: false);
+    expect(transport.told, 1);
+    expect(repo.readyness, Readyness.Stale);
+    expect(await connection.setContext(_plan('paid'), _wait), Readyness.Ready);
+    expect(repo.getString('tofu'), 'paid');
+    await connection.setContext(_plan('gold'), _wait);
+    expect(repo.getString('tofu'), 'gold');
+    expect(transport.told, 3);
+  });
+
+  for (final own in [false, true]) {
+    for (final since in ['the start', 'a change of plan']) {
+      test('with a store\'s features, the same context given again asks once '
+          'more after its request failed, since $since '
+          '(${own ? 'an application\'s own' : 'an interval of 0'})', () async {
+        final transport = _FailsFirst(changes: 1, starts: since != 'the start');
+        final connection = own
+            ? FeatureHubConnection(
+                repository: repo,
+                transportFactory: (target) => transport..target = target,
+              )
+            : connect(interval: Duration.zero);
+        addTearDown(connection.close);
+        int asked() => own ? transport.told : contexts.length;
+        void store() => repo.notify(SSEResultState.features, [
+          _tofu('stored', 0),
+        ], source: 'fiona-store');
+
+        if (since == 'the start') {
+          transport.changes = 0;
+          statuses = [503];
+          store();
+          await connection
+              .startAndWait(_wait, context: _plan('paid'))
+              .catchError((_) => Readyness.Ready);
+          await Future<void>.delayed(_settle);
+        } else {
+          await connection.startAndWait(_wait, context: _plan('free'));
+          statuses = [503];
+          await connection
+              .setContext(_plan('paid'), _settle)
+              .catchError((_) => Readyness.Stale);
+          store();
+        }
+        final before = asked();
+        expect(repo.readyness, Readyness.Ready);
+        expect(repo.getString('tofu'), 'stored');
+        // a flag being read is not the application asking
+        await connection.setContext(_plan('paid'), _wait, askAgain: false);
+        expect(asked(), before);
+
+        final answering = Completer<void>();
+        answer = answering.future;
+        expect(
+          await connection.setContext(_plan('paid'), _wait),
+          Readyness.Ready,
+        );
+        if (!own) expect(repo.getString('tofu'), 'stored');
+        answering.complete();
+        await Future<void>.delayed(_settle);
+        expect(asked(), before + 1);
+        expect(repo.getString('tofu'), 'paid');
+        await connection.setContext(_plan('paid'), _wait);
+        await Future<void>.delayed(_settle);
+        expect(asked(), before + 1);
+      });
+    }
+  }
+
+  for (final before in ['nothing', 'one that works', 'one that stopped']) {
+    for (final fails in [
+      'no request',
+      'the start',
+      'the start, which has '
+          'brought features',
+    ]) {
+      test('an application\'s own in place of $before, with $fails failing, is '
+          'told the same context until it has answered', () async {
+        if (before == 'one that works') {
+          await connect().startAndWait(_wait, context: _plan('free'));
+        } else if (before == 'one that stopped') {
+          await stopped(403);
+        }
+        final transport = _FailsFirst(
+          changes: 0,
+          starts: fails == 'no request',
+          brings: fails.endsWith('features'),
+        );
+        final connection = FeatureHubConnection(
+          repository: repo,
+          transportFactory: (target) => transport..target = target,
+        );
+        addTearDown(connection.close);
+        await connection
+            .startAndWait(_settle, context: _plan('free'))
+            .catchError((_) => Readyness.Stale);
+        Future<void> again() async {
+          await connection.setContext(_plan('free'), _wait);
+          await pumpEventQueue();
+        }
+
+        final asks = fails == 'the start' ? 1 : 0;
+        await again();
+        expect(transport.told, asks);
+        expect(repo.readyness, Readyness.Ready);
+        await again();
+        await again();
+        expect(transport.told, asks);
+      });
+    }
+  }
+
+  // repository.connection_events.superseded: Dart tells listeners later, so
+  // nothing replaces a connection while its transport is created, but one that
+  // is still starting can be
+  for (final clientEvaluated in [false, true]) {
+    for (final report in ['features', 'a rejection', 'a stale environment']) {
+      for (final same in [false, true]) {
+        test('$report of a connection replaced as it starts '
+            '${same ? 'counts if both use one transport' : 'is ignored'}'
+            '${clientEvaluated ? ' (client-evaluated)' : ''}', () async {
+          final older = _Reused();
+          final newer = same ? older : _Reused();
+          late FeatureHubReceiver late;
+          FeatureHubConnection using(_Reused transport) {
+            final connection = FeatureHubConnection(
+              repository: repo,
+              // (its features are for no one's context in particular)
+              host: clientEvaluated ? 'http://127.0.0.1:1' : null,
+              apiKey: clientEvaluated ? 'default/env/key*x' : null,
+              transportFactory: (target) => transport..target = target,
+            );
+            addTearDown(connection.close);
+            return connection;
+          }
+
+          final first = using(older);
+          await first.startAndWait(_wait, context: _plan('free'));
+          late = older.target.receiver(forContext: older.target.contextHeader);
+          await using(newer).startAndWait(_wait);
+          expect(repo.readyness, Readyness.Ready);
+
+          switch (report) {
+            case 'features':
+              late.notify(SSEResultState.features, [_tofu('mapo', 90)]);
+            case 'a rejection':
+              late.notify(SSEResultState.failure, null);
+            default:
+              late.markEnvironmentStale();
+          }
+          expect(late.isCurrent, same);
+          expect(
+            repo.getString('tofu') == 'mapo',
+            same && report == 'features',
+          );
+          expect(repo.connectionFailed, same && report == 'a rejection');
+          expect(
+            repo.environmentStale,
+            same && report == 'a stale environment',
+          );
+        });
+      }
+    }
+  }
+
+  test('a listener that replaces it several times leaves only the newest '
+      'open', () async {
+    await connect().startAndWait(_wait, context: _plan('free'));
+    final made = <_Reused>[];
+    repo.connectionFailedStream.where((f) => f).listen((_) {
+      if (made.isNotEmpty) return;
+      for (var i = 0; i < 3; i++) {
+        final transport = _Reused();
+        made.add(transport);
+        final connection = FeatureHubConnection(
+          repository: repo,
+          transportFactory: (target) => transport..target = target,
+        );
+        addTearDown(connection.close);
+        connection.start();
+      }
+    });
+    repo.notify(SSEResultState.failure, null);
+    await pumpEventQueue();
+    expect(made.map((t) => t.open), [false, false, true]);
+    expect(repo.readyness, Readyness.Ready);
+    expect(repo.connectionFailed, false);
+  });
+
+  test('a listener told of features may change the plan, once the interval has '
+      'passed', () async {
+    enablePollingTestMode();
+    const interval = Duration(milliseconds: 50);
+    final connection = connect(interval: interval);
+    await connection.startAndWait(_wait, context: _plan('free'));
+    Future<Readyness>? change;
+    final sub = repo.featuresChangedStream.listen((_) async {
+      if (change != null) return;
+      await Future<void>.delayed(interval * 2);
+      change ??= connection.setContext(_plan('paid'), _wait);
+      await change;
+      await connection.refreshIfStale();
+    });
+    addTearDown(sub.cancel);
+    await Future<void>.delayed(interval * 2);
+    await connection.refreshIfStale().timeout(_wait);
+    await Future<void>.delayed(interval * 4);
+    expect(await change!.timeout(_wait), Readyness.Ready);
+    expect(repo.getString('tofu'), 'paid');
+    expect(contexts.where((c) => c!.contains('paid')), isNotEmpty);
+    expect(contexts.last, 'plan=paid,userkey=ling');
+  });
+
+  test('a listener that never finishes keeps nothing from a provider\'s '
+      'tracker', () async {
+    await connect().startAndWait(_wait, context: _plan('free'));
+    final never = Completer<void>().future;
+    for (final stream in [
+      repo.connectionFailedStream,
+      repo.readynessStream,
+      repo.featuresChangedStream,
+    ]) {
+      stream.listen((_) async => never);
+      // (paused for good at its first event)
+      () async {
+        await for (final _ in stream) {
+          await never;
+        }
+      }().ignore();
+    }
+    await pumpEventQueue();
+    final tracker = ProviderStateTracker(
+      repo,
+      onStale: told.add,
+      onFlagsChanged: told.addAll,
+    );
+    addTearDown(tracker.cancel);
+    repo.notify(SSEResultState.features, [_tofu('mapo', 9)]);
+    repo.notify(SSEResultState.failure, null);
+    await pumpEventQueue();
+    expect(told, unorderedEquals(['tofu', StaleCause.connectionFailed]));
+  });
+
+  for (final mode in FeatureHubUpdateMode.values) {
+    for (final own in [false, true]) {
+      for (final slow in [false, true]) {
+        test('a listener told that the plan is changing changes it again: the '
+            'older one is not asked for after it, nor used (${mode.name}'
+            '${own ? ', a transport of its own' : ''}'
+            '${slow ? ', slow answers' : ''})', () async {
+          final transport = _Reused();
+          final connection = own
+              ? FeatureHubConnection(
+                  repository: repo,
+                  transportFactory: (target) => transport..target = target,
+                )
+              : connect(mode: mode);
+          addTearDown(connection.close);
+          await connection.startAndWait(_wait, context: _plan('free'));
+          await pumpEventQueue();
+          final values = <String?>[];
+          repo.featuresChangedStream.listen(
+            (_) => values.add(repo.getString('tofu')),
+          );
+          Future<Readyness>? again;
+          repo.readynessStream.where((r) => r == Readyness.Stale).listen((_) {
+            again ??= connection.setContext(_plan('gold'), _wait);
+          });
+          final answers = Completer<void>();
+          if (slow) answer = answers.future;
+          final change = connection.setContext(_plan('paid'), _wait);
+          await Future<void>.delayed(_settle);
+          answers.complete();
+          await change;
+          expect(again, isNotNull);
+          expect(await again, Readyness.Ready);
+          await Future<void>.delayed(_settle);
+          expect(repo.getString('tofu'), 'gold');
+          expect(connection.isCurrentContext(_plan('gold')), true);
+          expect(values.last, 'gold');
+          if (slow && !own) expect(values, isNot(contains('paid')));
+          if (!own) {
+            expect(contexts.last, 'plan=gold,userkey=ling');
+            expect(contexts.where((c) => c!.contains('gold')), hasLength(1));
+          }
+        });
+      }
+    }
+  }
+
+  test('a context handler that changes the plan again: no other handler is '
+      'told of the older plan after the newer one', () async {
+    final context = repo.clientContext;
+    final heard = <String?>[];
+    await context.registerChangeHandler((header) async {
+      if (header == 'plan=paid') context.attr('plan', 'gold').build();
+    });
+    await context.registerChangeHandler((header) async => heard.add(header));
+    heard.clear();
+    context.attr('plan', 'paid').build();
+    expect(heard, ['plan=gold']);
+  });
+
+  test('a context handler that changes the plan again on the connection: the '
+      'newer one is asked for once, the older not at all', () async {
+    final connection = connect();
+    await connection.startAndWait(_wait, context: _plan('free'));
+    Future<Readyness>? again;
+    await repo.clientContext.registerChangeHandler((header) async {
+      if (header!.contains('paid')) {
+        again = connection.setContext(_plan('gold'), _wait);
+      }
+    });
+    expect(await connection.setContext(_plan('paid'), _wait), Readyness.Ready);
+    await again;
+    expect(repo.getString('tofu'), 'gold');
+    expect(contexts, ['plan=free,userkey=ling', 'plan=gold,userkey=ling']);
+  });
+
+  test(
+    'a context handler that changes the plan again: a transport of its own is '
+    'told of the newer one, once',
+    () async {
+      final transport = _ChangesAgain();
+      final connection = FeatureHubConnection(
+        repository: repo,
+        transportFactory: (target) => transport..target = target,
+      );
+      addTearDown(connection.close);
+      await connection.startAndWait(_wait, context: _plan('free'));
+      await repo.clientContext.registerChangeHandler((header) async {
+        if (header!.contains('paid')) {
+          connection.setContext(_plan('gold'), _wait).ignore();
+        }
+      });
+      await connection.setContext(_plan('paid'), _wait);
+      expect(transport.plans, ['gold']);
+      expect(repo.getString('tofu'), 'gold');
+    },
+  );
+
+  test('a plan changed again by a transport being told of a change, which then '
+      'throws: the older change waits for the newer one', () async {
+    final transport = _ChangesAgain();
+    final connection = FeatureHubConnection(
+      repository: repo,
+      transportFactory: (target) => transport..target = target,
+    );
+    addTearDown(connection.close);
+    await connection.startAndWait(_wait, context: _plan('free'));
+    transport.again = () => connection.setContext(_plan('gold'), _wait);
+    expect(await connection.setContext(_plan('paid'), _wait), Readyness.Ready);
+    expect(transport.plans, ['paid', 'gold']);
+    expect(repo.getString('tofu'), 'gold');
+  });
+
+  test('a listener told of a new connection changes the plan again', () async {
+    final first = await stopped(403);
+    await first.setContext(_plan('paid'), Duration.zero);
+    final second = connect();
+    Future<Readyness>? again;
+    repo.connectionFailedStream.where((failed) => !failed).listen((_) {
+      again ??= second.setContext(_plan('gold'), _wait);
+    });
+    await second.startAndWait(_wait);
+    await again!;
+    await Future<void>.delayed(_settle);
+    expect(contexts.last, 'plan=gold,userkey=ling');
+    expect(repo.getString('tofu'), 'gold');
+    expect(repo.readyness, Readyness.Ready);
+  });
+
+  // polling_transport.context_changed.same_context
+  test(
+    'a transport that brings a full set and then throws has answered',
+    () async {
+      final transport = _FailsFirst(
+        changes: 1,
+        starts: true,
+        bringsChange: true,
+      );
+      final connection = FeatureHubConnection(
+        repository: repo,
+        transportFactory: (target) => transport..target = target,
+      );
+      addTearDown(connection.close);
+      await connection.startAndWait(_wait, context: _plan('free'));
+      await connection
+          .setContext(_plan('paid'), _wait)
+          .catchError((_) => Readyness.Ready);
+      expect(repo.getString('tofu'), 'paid');
+      await connection.setContext(_plan('paid'), _wait);
+      await pumpEventQueue();
+      expect(transport.told, 1);
+    },
+  );
+
+  // feature-store.yaml raw_feature_updates.which_are_stores; conformance
+  // own-store-is-a-store
+  for (final (source, asks) in [('my-cache-store', 1), ('my-cache', 0)]) {
+    test('features from $source '
+        '${asks == 0 ? 'are' : 'are not'} the source\'s answer', () async {
+      repo.notify(SSEResultState.features, [
+        _tofu('silken', 0),
+      ], source: source);
+      expect(repo.sourceAnswered, asks == 0);
+      final transport = _FailsFirst(changes: 0);
+      final connection = FeatureHubConnection(
+        repository: repo,
+        transportFactory: (target) => transport..target = target,
+      );
+      addTearDown(connection.close);
+      await connection
+          .startAndWait(_settle, context: _plan('free'))
+          .catchError((_) => Readyness.Stale);
+      transport.told = 0;
+      repo.notify(SSEResultState.features, [
+        _tofu('silken', 0),
+      ], source: source);
+      await connection.setContext(_plan('free'), _wait);
+      await pumpEventQueue();
+      expect(transport.told, asks);
+    });
+  }
+
+  // polling_transport.context_changed.initialised_again
+  for (final stored in [false, true]) {
+    test('started again with a client-evaluated key and an interval of 0, it '
+        'asks once more until a request has succeeded'
+        '${stored ? ', with a store\'s features' : ''}', () async {
+      if (stored) {
+        repo.notify(SSEResultState.features, [
+          _tofu('silken', 0),
+        ], source: 'a-store');
+      }
+      final connection = connect(
+        interval: Duration.zero,
+        apiKey: 'default/env/key*x',
+      );
+      statuses = [503, 503];
+      for (final requests in [1, 2, 3, 3]) {
+        await connection.startAndWait(_wait);
+        await Future<void>.delayed(_settle);
+        expect(contexts, hasLength(requests));
+      }
+      expect(repo.readyness, Readyness.Ready);
+      expect(repo.getString('tofu'), 'null');
+    });
+  }
+
+  test(
+    'started again with a server-evaluated key and an interval of 0, it asks '
+    'once more until a request has succeeded, for any plan',
+    () async {
+      final connection = connect(interval: Duration.zero);
+      statuses = [503, 503];
+      await connection.startAndWait(_wait, context: _plan('free'));
+      for (final requests in [2, 3, 3]) {
+        await connection.start();
+        await Future<void>.delayed(_settle);
+        expect(contexts, List.filled(requests, 'plan=free,userkey=ling'));
+      }
+      expect(repo.readyness, Readyness.Ready);
+      // (one has succeeded, so only asking for the context itself asks again)
+      statuses = [503];
+      await connection.setContext(_plan('paid'), _wait);
+      expect(contexts, hasLength(4));
+      await connection.start();
+      await Future<void>.delayed(_settle);
+      expect(contexts, hasLength(4));
+      await connection.setContext(_plan('paid'), _wait);
+      expect(contexts, hasLength(5));
+    },
+  );
+
+  test(
+    'a transport told of a plan, or closed, that changes it: the last one is '
+    'asked for',
+    () async {
+      final told = <String>[];
+      late FeatureHubConnection newest;
+      FeatureHubConnection make({String? onTold, String? onClose}) {
+        late final FeatureHubConnection made;
+        return made = newest = FeatureHubConnection(
+          host: 'http://kwong.test',
+          apiKey: 'default/env/key',
+          repository: repo,
+          transportFactory: (target) => _Changing(
+            target,
+            told,
+            onTold: () {
+              if (onTold != null && told.last == 'paid') {
+                made.setContext(_plan(onTold), _wait).ignore();
+              }
+            },
+            onClose: () {
+              if (onClose != null) {
+                made.setContext(_plan(onClose), _wait).ignore();
+              }
+            },
+          ),
+        );
+      }
+
+      final first = make(onTold: 'gold', onClose: 'basic');
+      await first.startAndWait(_wait, context: _plan('free'));
+      await first.setContext(_plan('paid'), _wait);
+      expect(told, ['free', 'paid', 'gold']);
+      expect(repo.evaluate('tofu').value, 'gold');
+
+      final second = make();
+      addTearDown(second.close);
+      await second.startAndWait(_wait);
+      await pumpEventQueue();
+      expect(identical(newest, second), true);
+      expect(told.last, 'basic');
+      expect(repo.evaluate('tofu').value, 'basic');
+      expect(repo.readyness, Readyness.Ready);
+    },
+  );
+
+  test('an empty set is an answer', () async {
+    final transport = _FailsFirst(changes: 0);
+    final connection = FeatureHubConnection(
+      repository: repo,
+      transportFactory: (target) => transport..target = target,
+    );
+    addTearDown(connection.close);
+    await connection
+        .startAndWait(_settle, context: _plan('free'))
+        .catchError((_) => Readyness.NotReady);
+    transport.target
+        .receiver(forContext: transport.target.contextHeader)
+        .notify(SSEResultState.features, []);
+    expect(repo.readyness, Readyness.Ready);
+    await connection.setContext(_plan('free'), _wait);
+    await pumpEventQueue();
+    expect(transport.told, 0);
+  });
+
   test('one that is rejected too is told again', () async {
     await stopped(403);
     listen();
@@ -467,6 +1302,7 @@ void main() {
         ('replaces it', 0),
         ('replaces it, and that fails', 1),
         ('closes it', 1),
+        ('cannot replace it', 1),
       ]) {
         test(
           'told that the ${stale ? 'environment is stale' : 'connection '
@@ -486,6 +1322,16 @@ void main() {
               done = true;
               if (name == 'closes it') {
                 first.close();
+                return;
+              }
+              if (name == 'cannot replace it') {
+                expect(
+                  () => FeatureHubConnection(
+                    repository: repo,
+                    transportFactory: (_) => throw StateError('chago'),
+                  ),
+                  throwsStateError,
+                );
                 return;
               }
               FeatureHubConnection(repository: repo, transport: _Idle());
@@ -583,6 +1429,45 @@ class _Reused implements FeatureHubTransport {
   Future<void> close() async => open = false;
 }
 
+/// An application's own transport, which fails to start, and then for the first
+/// [changes] of the context.
+class _FailsFirst extends _Reused {
+  int changes;
+
+  /// Whether it starts, after all.
+  final bool starts;
+
+  /// Whether it brings features before it fails to start.
+  final bool brings;
+
+  /// Whether it brings a changed context's features before it throws.
+  final bool bringsChange;
+  int told = 0;
+
+  _FailsFirst({
+    required this.changes,
+    this.starts = false,
+    this.brings = false,
+    this.bringsChange = false,
+  });
+
+  @override
+  Future<void> start() async {
+    if (starts) return super.start();
+    open = true;
+    if (brings) send('plain');
+    throw StateError('chago');
+  }
+
+  @override
+  Future<void> contextChanged() async {
+    told++;
+    if (bringsChange) await super.contextChanged();
+    if (changes-- > 0) throw StateError('chago');
+    return super.contextChanged();
+  }
+}
+
 /// An application's own transport, which takes the context as it is made.
 class _Eager extends _Idle {
   static int _version = 0;
@@ -620,4 +1505,63 @@ class _Idle implements FeatureHubTransport {
 
   @override
   Future<void> close() async {}
+}
+
+/// An application's own transport, which changes the plan as it is told of a
+/// change.
+class _ChangesAgain extends _Reused {
+  Future<void> Function()? again;
+  final plans = <String>[];
+
+  @override
+  Future<void> contextChanged() async {
+    final plan = target.contextAttributes['plan']!.single;
+    plans.add(plan);
+    if (plan == 'paid') {
+      again!().ignore();
+      throw StateError('chago');
+    }
+    // (the older change's error comes first)
+    await Future<void>.delayed(_settle);
+    return super.contextChanged();
+  }
+}
+
+/// An application's own transport, which may change the user's plan when it is
+/// told of one, or closed.
+class _Changing extends _Idle {
+  final FeatureHubTransportTarget target;
+  final List<String> told;
+  final void Function() onTold;
+  final void Function() onClose;
+  var _closed = false;
+
+  _Changing(
+    this.target,
+    this.told, {
+    required this.onTold,
+    required this.onClose,
+  });
+
+  @override
+  Future<void> start() => contextChanged();
+
+  @override
+  Future<void> contextChanged() async {
+    final plan = target.contextAttributes['plan']!.single;
+    final receiver = target.receiver(forContext: target.contextHeader);
+    told.add(plan);
+    onTold();
+    await Future<void>.delayed(const Duration(milliseconds: 10));
+    receiver.notify(SSEResultState.features, [
+      {'id': '1', 'key': 'tofu', 'version': 1, 'type': 'STRING', 'value': plan},
+    ]);
+  }
+
+  @override
+  Future<void> close() async {
+    if (_closed) return;
+    _closed = true;
+    onClose();
+  }
 }

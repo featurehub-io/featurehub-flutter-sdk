@@ -277,7 +277,22 @@ class EventSource extends Stream<Event> {
 
   /// The host in [url] with any port, as it was written.
   static String _host(String url) =>
-      RegExp('://([^/?#]*)').firstMatch(url)?[1]?.split('@').last ?? '';
+      _hostWritten
+          .firstMatch(url.replaceAll(_ignored, ''))?[1]
+          ?.split('@')
+          .last ??
+      '';
+
+  /// Where a browser finds the host of a URL: it takes `\` for `/`, and any
+  /// number of them after `http:`. Its user and password are included.
+  static final _hostWritten = RegExp(
+    r'^(?:https?:[/\\]*|[a-z][a-z0-9+.\-]*://|[/\\]{2,})([^/\\?#]*)',
+    caseSensitive: false,
+  );
+
+  /// What a browser ignores in a URL: spaces and control characters before it,
+  /// and tabs and line ends anywhere.
+  static final _ignored = RegExp(r'^[\x00-\x20]+|[\t\r\n]');
 
   /// Whether [host], as it was written, has a `%` in it, which is most likely a
   /// mistyped password: it must not be looked up. An IPv6 address (in brackets)
@@ -696,13 +711,17 @@ String _describe(Object error) => _safe(switch (error) {
 });
 
 String _safe(String text) =>
-    text.replaceAllMapped(RegExp(r'''[^\s"'<>]+'''), (m) {
+    // (words, as the query of a URL can have a quote in it)
+    text.replaceAllMapped(RegExp(r'\S+'), (m) {
       final word = m[0]!;
       final url = _url.firstMatch(word);
       if (url != null) {
         // (the host of any other may be a password)
         if (!_http.hasMatch(url[1]!)) return '...';
-        final host = url[2]!.substring(url[2]!.lastIndexOf('@') + 1);
+        final host = url[2]!
+            .substring(url[2]!.lastIndexOf('@') + 1)
+            .split(RegExp('''["'<>]'''))
+            .first;
         // (no host name has one, but an IPv6 address may)
         if (host.contains('%') && !host.startsWith('[')) return '...';
         return '${word.substring(0, url.start)}${url[1]}'

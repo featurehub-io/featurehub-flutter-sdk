@@ -51,7 +51,11 @@ class FeatureHubRestClient {
 
   /// How many times the context has changed: a request made before a change is
   /// for an earlier context, even if the context has changed back since.
-  int _changes = 0;
+  int get _changes => _clientEvaluated ? 0 : _repository.clientContext.changes;
+
+  /// The requests being made, and the context each is for: a change of
+  /// context cancels them.
+  final _sent = <SupersededRequest, int>{};
   bool _deadConnection = false;
   bool _closed = false;
   DateTime _cacheTimeout;
@@ -141,8 +145,14 @@ class FeatureHubRestClient {
     if (!_clientEvaluated) {
       _repository.clientContext.restrictToOneUser();
       _repository.clientContext.registerChangeHandler((header) async {
-        if (header != xFeatureHubHeader) _changes++;
         xFeatureHubHeader = header;
+        // (its answer would be ignored, and the new context's request may be
+        // waiting for it)
+        for (final MapEntry(key: request, value: context) in [
+          ..._sent.entries,
+        ]) {
+          if (context != _changes) request.cancel();
+        }
       });
     }
   }
@@ -394,13 +404,14 @@ class FeatureHubRestClient {
     final sentHeader = xFeatureHubHeader;
     final context = _changes;
     bool sameContext() => _changes == context;
-    final options = sentHeader == null && headers.isEmpty
-        ? null
-        : (Options()
-            ..headers = {
-              ...withoutProtocolHeaders(headers),
-              'x-featurehub': ?sentHeader,
-            });
+    final request = SupersededRequest();
+    final options = Options(
+      headers: {
+        ...withoutProtocolHeaders(headers),
+        'x-featurehub': ?sentHeader,
+      },
+      extra: {cancelTokenExtra: request.token},
+    );
 
     // added to break any caching if we change the header on the client side
     final sha = contextShaOf(sentHeader);
@@ -442,19 +453,25 @@ class FeatureHubRestClient {
     }
 
     final limit = requestTimeout;
-    if (limit == null) {
-      await fetch();
-    } else {
-      await fetch().timeout(
-        limit,
-        onTimeout: () {
-          timedOut = true;
-          throw TimeoutException(
-            'FeatureHub did not respond within $limit',
-            limit,
-          );
-        },
-      );
+    _sent[request] = context;
+    try {
+      final done = request.unlessCancelled(fetch());
+      if (limit == null) {
+        await done;
+      } else {
+        await done.timeout(
+          limit,
+          onTimeout: () {
+            timedOut = true;
+            throw TimeoutException(
+              'FeatureHub did not respond within $limit',
+              limit,
+            );
+          },
+        );
+      }
+    } finally {
+      _sent.remove(request);
     }
   }
 }

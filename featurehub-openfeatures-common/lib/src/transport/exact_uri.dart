@@ -4,6 +4,8 @@
 /// featurehub_edge.request_url.sent_as_built).
 library;
 
+import 'dart:async';
+
 import 'package:dio/dio.dart';
 
 import 'edge_request.dart' show isProtocolHeader, withoutProtocolHeaders;
@@ -53,19 +55,31 @@ Uri exactUri(String url) {
   }
 }
 
+final _scheme = RegExp(r'[A-Za-z][A-Za-z0-9+.\-]*://');
+
+/// Where a browser finds the host of a URL: it takes `\` for `/`, and any
+/// number of them after `http:`. Its user and password are included.
+final _host = RegExp(
+  r'^(?:https?:[/\\]*|[a-z][a-z0-9+.\-]*://|[/\\]{2,})([^/\\?]*)',
+  caseSensitive: false,
+);
+
+/// What a browser ignores in a URL: spaces and control characters before it,
+/// and tabs and line ends anywhere.
+final _ignored = RegExp(r'^[\x00-\x20]+|[\t\r\n]');
+
 Uri _exactUri(String url) {
   final text = url.split('#').first;
-  final authority = text.indexOf('://');
-  if (authority < 0) return Uri.parse(text);
-  final slash = text.indexOf(RegExp('[/?]'), authority + 3);
-  final host = text
-      .substring(authority + 3, slash < 0 ? null : slash)
-      .split('@')
-      .last;
+  final given = _host.firstMatch(text.replaceAll(_ignored, ''))?[1];
+  final host = given?.split('@').last ?? '';
   // (an IPv6 address may have one)
   if (host.contains('%') && !host.startsWith('[')) {
     throw const FormatException('The host name is not valid');
   }
+  // (a relative one, which browsers take, may have another in its query)
+  final authority = _scheme.matchAsPrefix(text)?.end;
+  if (authority == null) return Uri.parse(text);
+  final slash = text.indexOf(RegExp('[/?]'), authority);
   if (slash < 0) return Uri.parse(text);
   final mark = text.indexOf('?', slash);
   final path = text
@@ -208,6 +222,35 @@ class ExactUriDio with DioMixin implements Dio {
   void close({bool force = false}) => _dio.close(force: force);
 }
 
+/// The name in a request's [Options.extra] of the [CancelToken] to send it
+/// with, for a caller (the generated API) that takes only [Options].
+const cancelTokenExtra = 'featurehub.cancelToken';
+
+/// A request that is cancelled if the context changes before it is answered
+/// (featurehub-protocol.yaml providers.context_change.requests.superseded).
+class SupersededRequest {
+  /// What the request must be sent with.
+  final token = CancelToken();
+  final _cancelled = Completer<void>();
+
+  /// Cancels the request, and ends [unlessCancelled] even if the HTTP client
+  /// cannot.
+  void cancel() {
+    if (_cancelled.isCompleted) return;
+    _cancelled.complete();
+    token.cancel('the context has changed');
+  }
+
+  /// Ends when [request] does, or without an error once it is cancelled.
+  Future<void> unlessCancelled(Future<void> request) async {
+    try {
+      await Future.any([request, _cancelled.future]);
+    } catch (_) {
+      if (!_cancelled.isCompleted) rethrow;
+    }
+  }
+}
+
 class _ExactUriOptions extends RequestOptions {
   _ExactUriOptions(RequestOptions o)
     : super(
@@ -215,14 +258,14 @@ class _ExactUriOptions extends RequestOptions {
         data: o.data,
         onReceiveProgress: o.onReceiveProgress,
         onSendProgress: o.onSendProgress,
-        cancelToken: o.cancelToken,
+        cancelToken: o.cancelToken ?? o.extra[cancelTokenExtra] as CancelToken?,
         method: o.method,
         sendTimeout: o.sendTimeout,
         receiveTimeout: o.receiveTimeout,
         connectTimeout: o.connectTimeout,
         queryParameters: o.queryParameters,
         baseUrl: o.baseUrl,
-        extra: o.extra,
+        extra: {...o.extra}..remove(cancelTokenExtra),
         headers: o.headers,
         preserveHeaderCase: o.preserveHeaderCase,
         responseType: o.responseType,
@@ -241,7 +284,11 @@ class _ExactUriOptions extends RequestOptions {
 
   @override
   Uri get uri {
-    if (!path.startsWith(RegExp('https?:'))) return super.uri;
+    if (!path.startsWith(RegExp('https?:', caseSensitive: false))) {
+      // (refused if its host is not valid: a browser takes //host too)
+      exactUri('$baseUrl$path');
+      return super.uri;
+    }
     // added as super.uri does
     final added = Transformer.urlEncodeQueryMap(queryParameters, listFormat);
     return exactUri(

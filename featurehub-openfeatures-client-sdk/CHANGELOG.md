@@ -16,8 +16,17 @@
   `repository`.
 - A poll interval of 0 polls once; any other must be at least 5 seconds.
 - A `readTimeout` option for streaming connections (`dart:io` only).
+- Shutting down closes the connection and every store and interceptor, once
+  each, though one of them fails to close, which is logged.
 - A provider that is stale, as its source stopped for good, reports `ready`
   again once another connection has replaced that one and its features arrive.
+- A provider whose connection was rejected before any features goes on with
+  another that replaces it: it reports `error`, no longer fatal, and `ready`
+  once the features arrive.
+- With a server-evaluated key, if a store has given the context's features and
+  the request for them failed, giving the provider the same context again asks for
+  them again. That goes for a transport of your own that fails to start too: the
+  provider is then ready with the store's features, rather than in error.
 - Initialisation succeeds with readiness Stale only when the source has
   stopped for good (READY, then STALE); Stale only because a context change is
   in progress is a timeout (ERROR, GENERAL).

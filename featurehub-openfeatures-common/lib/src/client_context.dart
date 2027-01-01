@@ -12,6 +12,7 @@ typedef ClientContextChangedHandler = Future<void> Function(String? header);
 class ClientContext implements StrategyContext {
   final Map<String, List<String>> _attributes = <String, List<String>>{};
   final _handlers = <ClientContextChangedHandler>[];
+  int _builds = 0;
   String? _built;
   int _changes = 0;
 
@@ -173,8 +174,12 @@ class ClientContext implements StrategyContext {
     final header = generateHeader();
     if (header != _built) _changes++;
     _built = header;
+    final build = ++_builds;
     for (var handler in _handlers) {
       handler(header);
+      // the handler built another, which every handler has been told of: the
+      // rest must not hear of this one after it
+      if (build != _builds) return;
     }
   }
 

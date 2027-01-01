@@ -81,7 +81,11 @@ as it arrives, before catch and release handling, with its source: a
 uses it to keep a copy of the features. The providers attach their `stores`
 before connecting to FeatureHub; a store loads what it holds into the
 repository with `notify(..., source: ...)` and ignores updates from its own
-source. This is the Dart equivalent of the TypeScript SDK's
+source. The name of a store of your own must end in `-store`
+(`my-cache-store`, say): features from any other source count as FeatureHub's.
+If you use a store without a provider, attach it before you start the
+connection to FeatureHub: the repository does not repeat what it has already
+received. This is the Dart equivalent of the TypeScript SDK's
 `RawUpdateFeatureListener`.
 
 Without a FeatureHub connection, `FeatureStoreTarget.host` and `apiKey`
@@ -177,8 +181,10 @@ made as usual. The features held stay in use, with readiness `Stale` (or
 `NotReady` if there were none) until the next full set of features makes it
 `Ready`: the new connection's, or one a store reads, such as another process's
 from Redis. A plan changed while nothing could be fetched is in its first request,
-and an OpenFeature provider that had reported stale reports ready. Only closing
-a connection changes none of this.
+and an OpenFeature provider that had reported stale reports ready. One whose
+connection was rejected before any features is fatal: it reports an ordinary
+error once that connection is replaced, and ready when the features arrive. Only
+closing a connection, or failing to make another, changes none of this.
 
 Only that makes a new connection. Once a connection is closed, reading a
 feature, calling `refreshIfStale` or changing the context connects to nothing:
@@ -358,7 +364,8 @@ holds:
   (`{'userkey': ['fred'], ...}`) or `contextHeader` (FeatureHub's
   `x-featurehub` form);
 - `receiver(forContext: contextHeader)`, which takes what one context's
-  request or connection brings, and ignores it once the context has changed.
+  request or connection brings, and ignores it once the context has changed, or
+  another connection has replaced this one.
 
 A transport implements four methods:
 
@@ -374,7 +381,8 @@ sent the context (`sendsContext`) should call `notify`, and
 `markEnvironmentStale`, on a `receiver` for each request or connection instead,
 made with the `contextHeader` it sent. Features fetched for one context can
 arrive after it has changed; given to the repository directly, they would be
-taken for the new context's.
+taken for the new context's. If you call the repository's `notify`, leave
+`source` out, or give a name that does not end in `-store`, which is a store's.
 
 | Call | When |
 |---|---|

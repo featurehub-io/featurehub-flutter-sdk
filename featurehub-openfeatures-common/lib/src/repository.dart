@@ -276,12 +276,21 @@ class ClientFeatureRepository {
   /// source: on [release] each replaces another feature with its key.
   final Set<String> _caughtFromSource = {};
 
+  /// Whether readiness is Ready only for features that are held back: a
+  /// connection that replaces theirs drops them ([connectionReplaced]).
+  bool _readyForCaught = false;
+
   bool _sourceSetReceived = false;
 
   /// Whether FeatureHub (or a transport, and not a store) has sent a full set
   /// for the current context: a store's features may then be out of date (see
   /// [withoutOutdated]).
   bool get sourceSetReceived => _sourceSetReceived;
+
+  int _sourceSetsReceived = 0;
+
+  /// How many full sets FeatureHub (or a transport, and not a store) has sent.
+  int get sourceSetsReceived => _sourceSetsReceived;
 
   bool _sourceAnswered = false;
 
@@ -389,6 +398,10 @@ class ClientFeatureRepository {
   /// will send no further updates (after giving the last features). The
   /// transport then stops.
   void markEnvironmentStale() {
+    if (_making case final making?) {
+      making.add(markEnvironmentStale);
+      return;
+    }
     if (_environmentStaleListeners.isClosed || environmentStale) return;
     _log.warning(
       'featurehub: this environment has gone stale and will not receive '
@@ -501,7 +514,8 @@ class ClientFeatureRepository {
   ///
   /// [source] is where the data came from: FeatureHub by default, or e.g. a
   /// [FeatureStore] loading the features it holds. It is passed on with
-  /// [rawFeatureUpdates].
+  /// [rawFeatureUpdates]. A name that ends in `-store` is a store's, your own
+  /// included ([isFeatureStoreSource]). Any other stands for FeatureHub.
   ///
   /// A full set replaces a held feature with a newer one. One from FeatureHub
   /// (the default [source]) also replaces a held feature that has the same key
@@ -516,6 +530,10 @@ class ClientFeatureRepository {
     String source = featureHubEdgeSource,
     bool replace = false,
   }) {
+    if (_making case final making?) {
+      making.add(() => notify(state, data, source: source, replace: replace));
+      return;
+    }
     _log.fine('Data from $source is $state -> ${safeData(data)}');
     if (state != null) {
       switch (state) {
@@ -555,9 +573,10 @@ class ClientFeatureRepository {
               contextHeader: header,
             ),
           );
-          final fromSource = source == featureHubEdgeSource;
+          final fromSource = !isFeatureStoreSource(source);
           if (fromSource) {
             _sourceSetReceived = true;
+            _sourceSetsReceived++;
             _sourceContext = (header: header);
           }
           if (fromSource || replace) _sourceAnswered = true;
@@ -588,8 +607,10 @@ class ClientFeatureRepository {
             final before = _readynessState;
             if (before == Readyness.NotReady || before == Readyness.Stale) {
               _fullSetReceived();
+              _readyForCaught = _readynessState == Readyness.Ready;
             }
           } else {
+            _readyForCaught = false;
             final updated = _apply(
               applied,
               fromSource: (_) => fromSource,
@@ -619,9 +640,9 @@ class ClientFeatureRepository {
             ),
           );
           if (_contextChanging) break;
-          final feature = source == featureHubEdgeSource
-              ? received
-              : _notOutdated([received]).single;
+          final feature = isFeatureStoreSource(source)
+              ? _notOutdated([received]).single
+              : received;
           if (_catchActive) {
             _catchUpdatedFeatures([feature]);
             _caughtFullSetKeys?.add(feature.key);
@@ -721,6 +742,31 @@ class ClientFeatureRepository {
         })
       : features;
 
+  /// What a transport being made has said, meanwhile.
+  List<void Function()>? _making;
+
+  /// Runs [make], which makes the transport of a new connection. What it tells
+  /// this repository meanwhile is about that connection, so it only counts
+  /// once the connection has replaced any other: by calling what this returns.
+  /// If [make] throws, none of it does.
+  (T, void Function()) whileMaking<T>(T Function() make) {
+    final outer = _making;
+    final said = _making = [];
+    try {
+      final made = make();
+      return (
+        made,
+        () {
+          for (final say in said) {
+            say();
+          }
+        },
+      );
+    } finally {
+      _making = outer;
+    }
+  }
+
   /// Another connection is replacing the one that kept this up to date (it calls
   /// this): the updates held back are not released any more, as nothing of the
   /// old one's is used after it. The new one's first full set has what is
@@ -730,16 +776,23 @@ class ClientFeatureRepository {
   /// [environmentStale]) the new one has not: both are false again. The features
   /// held stay in use, and readiness stays [Readyness.Stale] until the next full
   /// set (the new one's, or a store's) makes it Ready; [Readyness.Failed] becomes
-  /// [Readyness.NotReady].
+  /// [Readyness.NotReady], or Stale if a store has brought features since.
   void connectionReplaced() {
     _replacements++;
     _discardCaught();
+    if (_readyForCaught && _readynessState == Readyness.Ready) {
+      _setReadyness(Readyness.Stale);
+    }
+    _readyForCaught = false;
     if (!_stoppedForGood) return;
-    if (!_hasReceivedInitialState) _initialStateResolved = false;
+    // (a store's features do not count)
+    if (!_sourceAnswered) _initialStateResolved = false;
     final failed = connectionFailed;
     final stale = environmentStale;
     if (_readynessState == Readyness.Failed) {
-      _setReadyness(Readyness.NotReady);
+      _setReadyness(
+        _hasReceivedInitialState ? Readyness.Stale : Readyness.NotReady,
+      );
     }
     if (failed) _connectionFailedListeners.add(_Said(false, _replacements));
     if (stale) _environmentStaleListeners.add(_Said(false, _replacements));
@@ -945,6 +998,7 @@ class ClientFeatureRepository {
     final states = <FeatureState>[..._catchReleaseStates.values];
     final fromSource = {..._caughtFromSource};
     _discardCaught();
+    _readyForCaught = false;
     final updated = _apply(
       states,
       fromSource: (f) => fromSource.contains(f.id),
@@ -1152,10 +1206,15 @@ class ClientFeatureRepository {
     _newFeatureStateAvailableListeners.close();
     _featuresChangedListeners.close();
     _rawUpdates.close();
-    for (final h in _featureValueInterceptors) {
-      h.interceptor?.close();
-    }
+    final interceptors = [..._featureValueInterceptors];
     _featureValueInterceptors.clear();
+    for (final h in interceptors) {
+      try {
+        h.interceptor?.close();
+      } catch (e, s) {
+        _log.warning('A value interceptor failed to close', safeError(e), s);
+      }
+    }
     shutdownFeatures();
   }
 }

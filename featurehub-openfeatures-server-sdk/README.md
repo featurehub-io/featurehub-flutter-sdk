@@ -195,15 +195,28 @@ process must keep that store up to date. See the
   without one, as OpenFeature's global context often is, fails with
   `INVALID_CONTEXT`, as another user's does. Or create a new provider.
   Initialized again while it is running, for a second OpenFeature domain say,
-  it goes on as it was, and needs no `targetingKey`.
+  it goes on as it was, and needs no `targetingKey`. It makes no request, unless
+  `pollInterval` is 0 and no request of its connection has succeeded: it then
+  makes one more, for the context the user has now.
 
   If that one user's own attributes change, the bundle is fetched again
   for the new context. The resolution that changes it, and every resolution after it
   whatever its context, waits for the new bundle: resolutions are made one
   at a time, and none is answered from the previous context's bundle. If
-  the new bundle does not arrive within `waitForReady`, that resolution
-  returns its default value with `PROVIDER_NOT_READY`, and the next one
-  waits for it again.
+  the new bundle does not arrive within `waitForReady`, the resolutions
+  waiting for that context return their default values with
+  `PROVIDER_NOT_READY`, and the next one waits for it again.
+
+  Each context has a request and a full `waitForReady` of its own, which its
+  resolutions share. One made while an earlier context is still waited for
+  has to wait for that first, so **it can take longer than `waitForReady`**.
+  (Initialization cannot: `waitForReady` limits the whole of it.) If you
+  change the context on the connection itself, the resolutions for any other
+  context that have not read their value yet return their defaults with
+  `PROVIDER_NOT_READY` at once, and never change it back.
+
+  A listener that is told of a change may start a resolution, but must not
+  wait for it: the resolution may itself be waiting for the listener to return.
 
 ## Several connections, with different API keys
 
@@ -289,7 +302,7 @@ properties (`FeatureState.fp`) when it has any.
 | `apiKey` | `FEATUREHUB_CLIENT_API_KEY`, then `FEATUREHUB_SERVER_API_KEY` | |
 | `mode` | `FEATUREHUB_CONNECT_TYPE`; otherwise `activePolling` if there is a poll interval (or a `featuresUrl`), and `streaming` for any key | `streaming` (FeatureHub only), `activePolling` (every `pollInterval`) or `passivePolling` (fetch on resolution once older than `pollInterval`) |
 | `pollInterval` | `FEATUREHUB_CONNECT_INTERVAL`, otherwise none | required for `activePolling` and `passivePolling`. 0 polls once, at start-up, and never again (a context change still fetches); anything else must be at least 5 seconds (an `ArgumentError`), and a FeatureHub `Cache-Control: max-age` below that is raised to it |
-| `waitForReady` | 10s | how long initialization may take; for a server-evaluated key, how long each resolution waits for a new context's features; and with `passivePolling`, how long a resolution waits for a refresh before using the features held |
+| `waitForReady` | 10s | how long initialization may take; for a server-evaluated key, how long resolutions wait for a new context's features, from when it is asked for (one that waits for an earlier context first can take longer); and with `passivePolling`, how long a resolution waits for a refresh before using the features held |
 | `reconnectPolicy` | `defaultReconnectPolicy`, with any delays and multiplier the `FEATUREHUB_SSE_` variables set: 3s after a network error, 30s after a 5xx (or an invalid 1xx or 3xx), doubling with each consecutive failure up to 5 minutes; a 200 that is not an event stream (e.g. a proxy's HTML page) is retried as a network error; every wait is at least 100ms, and a server's `retry:` at least 1s; consecutive failures are counted until FeatureHub sends an event (a `bye` included, as FeatureHub ends quiet connections with one), not just until a connection opens, so a server that drops every connection still backs off and uses up `maxAttempts`; a connection that ends within 10 seconds of its request is a failure whatever it sent (typically a cache in front of FeatureHub replaying a closed stream), and three in a row are logged as a warning; a 4xx, 429 included, stops for good. Any stop for good (also an unretried status, or running out of `maxAttempts`) is a failure: before any features the provider fails to initialize, after them it goes `stale` | streaming reconnection; set any value with your own `ReconnectPolicy(delay:, serverErrorDelay:, backoffMultiplier:, maxDelay:, maxAttempts:)` (see `featurehub_sse_client`) |
 | `connectTimeout` | `FEATUREHUB_SSE_CONNECT_TIMEOUT` when streaming, otherwise none | how long establishing an HTTP connection may take |
 | `readTimeout` | `FEATUREHUB_SSE_READ_TIMEOUT` when streaming, otherwise none | how long an open streaming connection may go without data before it is dropped and reconnected; FeatureHub may send nothing for up to 5 minutes, so a shorter one is warned about |
@@ -314,7 +327,9 @@ and [writing your own transport](../featurehub-openfeatures-common/README.md#wri
 change. A lost connection that is being re-established is not reported: the
 provider stays ready, and the features arrive again on reconnection. If
 FeatureHub rejects the API key before any features, initialization fails
-with `PROVIDER_ERROR` (`PROVIDER_FATAL`).
+with `PROVIDER_ERROR` (`PROVIDER_FATAL`), and OpenFeature gives every flag its
+default value until
+[another connection is made in its place](../featurehub-openfeatures-common/README.md#replacing-a-connection).
 
 Any permanent stop after features have arrived (FeatureHub rejecting the key,
 or the environment going stale) is reported as `PROVIDER_STALE`, once; flags keep resolving from the last features. With a server-evaluated

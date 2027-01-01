@@ -20,9 +20,22 @@
   from `FEATUREHUB_SSE_INITIAL_RETRY_DELAY`, `FEATUREHUB_SSE_MAX_RETRY_DELAY`
   and `FEATUREHUB_SSE_BACKOFF_MULTIPLIER`. Every duration is one number and a
   unit (`ms`, `s`, `m`, `h`); an invalid value is an `ArgumentError`.
+- With a server-evaluated key, each context has a request and a full
+  `waitForReady` of its own, which its resolutions share: a context that
+  FeatureHub never answers for does not use up the time of the next. A
+  resolution whose context the application has changed since ends at once: it
+  never has the newer one's value, nor changes the context back.
+- Shutting down closes the connection and every store and interceptor, once
+  each, though one of them fails to close, which is logged.
 - A `readTimeout` option for streaming connections.
 - A provider that is stale, as its source stopped for good, reports `PROVIDER_READY`
   again once another connection has replaced that one and its features arrive.
+- A provider whose connection was rejected before any features goes on with
+  another that replaces it: it reports `PROVIDER_ERROR`, no longer fatal, and `PROVIDER_READY`
+  once the features arrive.
+- With a server-evaluated key, a flag read with a changed context before any
+  features have come asks for that context's features and waits for them, up to
+  `waitForReady`, rather than returning the default at once.
 - Initialisation succeeds with readiness Stale only when the source has
   stopped for good (READY, then STALE); Stale only because a context change is
   in progress is a timeout (ERROR, GENERAL).
@@ -117,4 +130,5 @@
 - With passive polling, a resolution that changes the context makes one request:
   the features for the context before it are not refreshed first.
 - Initializing a running provider again, also a stale one, keeps its connection
-  and features, and makes no request.
+  and features, and makes no request (with a poll interval of 0, one more if none
+  of its connection's has succeeded).

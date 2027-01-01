@@ -45,4 +45,8 @@ context, so each context's features are stored separately. A start loads
 only the features stored for the context it starts with; a different
 context starts without any and waits for FeatureHub.
 
+The provider attaches the store before it connects to FeatureHub. If you use
+the store without a provider, call `attach` and wait for it before you start the
+connection: a store attached later has missed the features already sent.
+
 This package only works in browsers.

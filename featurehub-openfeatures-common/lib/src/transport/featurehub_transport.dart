@@ -92,7 +92,9 @@ abstract interface class FeatureHubTransport {
   /// Stops, releasing any connections.
   ///
   /// Notify nothing after this: another connection may have replaced this one,
-  /// and be keeping the same repository up to date.
+  /// and be keeping the same repository up to date. What a
+  /// [FeatureHubReceiver] is given is then ignored, but the SDK cannot tell who
+  /// notifies the repository directly.
   Future<void> close();
 }
 
@@ -271,8 +273,13 @@ class FeatureHubTransportTarget {
       FeatureHubReceiver._(this, forContext);
 }
 
+/// Whether the connection each target was made for has been replaced by one with
+/// another transport. Not part of the public API.
+final replacedTargets = Expando<bool Function()>();
+
 /// Gives a repository what one context's request or connection brings, as
-/// long as that is still the context (see [FeatureHubTransportTarget.receiver]).
+/// long as that is still the context (see [FeatureHubTransportTarget.receiver]),
+/// and no other connection has replaced the transport's.
 class FeatureHubReceiver {
   final FeatureHubTransportTarget _target;
 
@@ -284,12 +291,14 @@ class FeatureHubReceiver {
   FeatureHubReceiver._(this._target, this.contextHeader)
     : _changes = _target.repository.clientContext.changes;
 
-  /// Whether the context is still the one this is for. Always true if the
-  /// context is not sent ([FeatureHubTransportTarget.sendsContext]).
+  /// Whether the context is still the one this is for (which it always is if
+  /// the context is not sent: [FeatureHubTransportTarget.sendsContext]), and no
+  /// connection with another transport has replaced this one's.
   bool get isCurrent =>
-      !_target.sendsContext ||
-      _target.contextHeader == contextHeader &&
-          _target.repository.clientContext.changes == _changes;
+      !(replacedTargets[_target]?.call() ?? false) &&
+      (!_target.sendsContext ||
+          _target.contextHeader == contextHeader &&
+              _target.repository.clientContext.changes == _changes);
 
   /// [ClientFeatureRepository.notify], if this [isCurrent].
   void notify(SSEResultState? state, Object? data) {

@@ -63,6 +63,9 @@ class FeatureSnapshotClient {
   bool _dead = false;
   bool _closed = false;
 
+  /// The requests being made, and the context each is for.
+  final _sent = <SupersededRequest, int>{};
+
   FeatureSnapshotClient(
     String url,
     this.repository, {
@@ -99,6 +102,14 @@ class FeatureSnapshotClient {
   /// Makes no more requests, and drops the answer to one being made: another
   /// connection may have replaced this one.
   void close() => _closed = true;
+
+  /// Cancels the requests for an earlier context: their answers would be
+  /// ignored, and the new context's request may be waiting for them.
+  void cancelSuperseded() {
+    for (final MapEntry(key: request, value: context) in [..._sent.entries]) {
+      if (context != _context) request.cancel();
+    }
+  }
 
   /// The `ETag` of the features last loaded.
   String? get etag => _etag;
@@ -149,9 +160,11 @@ class FeatureSnapshotClient {
     final context = _context;
     if (uri != _etagUrl || context != _etagContext) forgetEtag();
     final etag = _etag;
+    final request = SupersededRequest();
 
     Future<Response<String>> fetch() => _dio.getUri<String>(
       uri,
+      cancelToken: request.token,
       options: Options(
         headers: {
           'accept': 'application/json',
@@ -164,13 +177,23 @@ class FeatureSnapshotClient {
     );
 
     final limit = requestTimeout;
-    final response = await (limit == null ? fetch() : fetch().timeout(limit));
+    Response<String>? response;
+    _sent[request] = context;
+    try {
+      final sent = fetch().then<void>((r) => response = r);
+      final done = request.unlessCancelled(sent);
+      await (limit == null ? done : done.timeout(limit));
+    } finally {
+      _sent.remove(request);
+    }
 
     // closed, and perhaps replaced, or the context changed while waiting:
     // these features are for the old one
     if (_closed || requestUrl != uri || _context != context) return;
 
-    final status = response.statusCode ?? 0;
+    final answer = response;
+    if (answer == null) return;
+    final status = answer.statusCode ?? 0;
     if (status == 304) {
       _nextRequest = started.add(interval);
       return;
@@ -178,11 +201,11 @@ class FeatureSnapshotClient {
     if (status == 200) {
       // decoded here (a format error leaves the repository as it was), and
       // given to the repository as a full set; no SHA is computed
-      final snapshot = FeatureSnapshot.from(response.data);
+      final snapshot = FeatureSnapshot.from(answer.data);
       repository.notify(SSEResultState.features, snapshot.features);
       final sha = snapshot.sha;
       // the server's ETag; else the body's sha; with neither, none
-      _etag = response.headers.value('etag') ?? (sha == null ? null : '"$sha"');
+      _etag = answer.headers.value('etag') ?? (sha == null ? null : '"$sha"');
       _etagUrl = uri;
       _etagContext = context;
       _nextRequest = started.add(interval);
@@ -255,6 +278,7 @@ class FeatureSnapshotTransport extends PollingTransport {
 
   @override
   Future<void> contextChanged() {
+    client.cancelSuperseded();
     client.forgetEtag();
     return super.contextChanged();
   }

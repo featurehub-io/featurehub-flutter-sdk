@@ -258,7 +258,8 @@ final class FeatureHubProvider
   Stream<ProviderEvent> get events => _events.stream;
 
   /// The repository features are resolved from, once initialized.
-  fh.ClientFeatureRepository? get repository => _connection?.repository;
+  fh.ClientFeatureRepository? get repository =>
+      _connection?.repository ?? _rejectedRepository;
 
   bool _catchAndReleaseMode;
 
@@ -412,9 +413,33 @@ final class FeatureHubProvider
       if (!clientEvaluated) await onContextChanged(context, context);
       return initializing;
     }
+    if (_hasAskedOnce) {
+      _emit(ProviderEventType.ready);
+      return;
+    }
     return _initializing = _initialize(
       context,
     ).whenComplete(() => _initializing = null);
+  }
+
+  /// Whether this has the features its only request brought (a client-evaluated
+  /// key and a poll interval of 0): initialising it again asks for nothing.
+  bool get _hasAskedOnce {
+    final connection = _current();
+    return clientEvaluated &&
+        _ready &&
+        mode != fh.FeatureHubUpdateMode.streaming &&
+        pollInterval == Duration.zero &&
+        connection != null &&
+        !connection.customTransport &&
+        identical(
+          fh.FeatureHubConnection.openFor(connection.repository),
+          connection,
+        ) &&
+        !connection.connectionFailed &&
+        !connection.environmentStale &&
+        !connection.onlyRequestFailed &&
+        connection.repository.sourceAnswered;
   }
 
   Future<void> _initialize(EvaluationContext context) async {
@@ -434,6 +459,7 @@ final class FeatureHubProvider
     _invalidContext = null;
     _staleUnreported = null;
     _startContext = initialContext;
+    _forgetRejected();
     // one still waiting for features, along with what its stores follow
     if (_connection case final earlier?) await _abandon(earlier);
     final given = _given;
@@ -462,29 +488,7 @@ final class FeatureHubProvider
     for (final interceptor in interceptors) {
       connection.repository.addValueInterceptor(interceptor);
     }
-    // stores first, so the features they hold are available straight away
-    for (final store in stores) {
-      if (_shutDown) break;
-      // (closed with the provider, also while it is still attaching)
-      _attached.add(store);
-      try {
-        await store.attach(
-          fh.FeatureStoreTarget(
-            repository: connection.repository,
-            host: host,
-            apiKey: apiKey,
-            featuresUrl: featuresUrl,
-            sendsContext: !clientEvaluated,
-            contextHeader: initialContext?.header,
-          ),
-        );
-        // shut down meanwhile: it is closed again
-        if (_shutDown) _attached.add(store);
-      } catch (e, s) {
-        _attached.remove(store);
-        _log.warning('A FeatureHub store failed to attach', fh.safeError(e), s);
-      }
-    }
+    await _attachStores(connection, initialContext?.header);
 
     var readiness = fh.Readyness.NotReady;
     // (it may have changed while the stores attached)
@@ -506,6 +510,13 @@ final class FeatureHubProvider
             fh.safeError(e),
             s,
           );
+        }
+        if (!clientEvaluated &&
+            connection.repository.readyness == fh.Readyness.Ready) {
+          // a store has given the context's features: they are used, and it is
+          // asked again when the application next gives the context
+          readiness = fh.Readyness.Ready;
+        } else if (!_shutDown) {
           _emit(
             ProviderEventType.error,
             message:
@@ -545,17 +556,10 @@ final class FeatureHubProvider
         );
       }
       if (fatal) {
-        await _abandon(connection);
+        await _reject(connection);
       } else if (!_shutDown) {
         // the features may still arrive
-        _lateReady = connection.repository.readynessStream
-            .where((r) => r == fh.Readyness.Ready || r == fh.Readyness.Failed)
-            .take(1)
-            .listen(
-              (r) => r == fh.Readyness.Ready
-                  ? _becomeReady(connection)
-                  : _rejectedLate(connection),
-            );
+        _awaitFeatures(connection);
       }
       return;
     }
@@ -584,6 +588,97 @@ final class FeatureHubProvider
     if (_invalidContext == null) _emit(ProviderEventType.ready);
   }
 
+  /// Attaches the stores, before the connection starts, so that the
+  /// features they hold are available straight away.
+  Future<void> _attachStores(
+    fh.FeatureHubConnection connection,
+    String? contextHeader,
+  ) async {
+    for (final store in stores) {
+      if (_shutDown) break;
+      // (closed with the provider, also while it is still attaching)
+      _attached.add(store);
+      try {
+        await store.attach(
+          fh.FeatureStoreTarget(
+            repository: connection.repository,
+            host: host,
+            apiKey: apiKey,
+            featuresUrl: featuresUrl,
+            sendsContext: !clientEvaluated,
+            contextHeader: contextHeader,
+          ),
+        );
+        // shut down meanwhile: it is closed again
+        if (_shutDown) _attached.add(store);
+      } catch (e, s) {
+        _attached.remove(store);
+        _log.warning('A FeatureHub store failed to attach', fh.safeError(e), s);
+      }
+    }
+  }
+
+  /// The features may still arrive: the provider is ready once they do.
+  void _awaitFeatures(fh.FeatureHubConnection connection) {
+    _lateReady = connection.repository.readynessStream
+        .where(
+          (r) =>
+              r == fh.Readyness.Ready ||
+              r == fh.Readyness.Failed ||
+              // (it stopped with its first features)
+              r == fh.Readyness.Stale &&
+                  (connection.connectionFailed || connection.environmentStale),
+        )
+        .take(1)
+        .listen(
+          (r) => r == fh.Readyness.Failed
+              ? _rejectedLate(connection)
+              : _becomeReady(connection),
+        );
+  }
+
+  /// The repository of the connection that was rejected before any features,
+  /// for which the application may make another.
+  fh.ClientFeatureRepository? _rejectedRepository;
+  StreamSubscription<bool>? _replaced;
+
+  /// The connection was rejected before any features, which is fatal: closes
+  /// it, and what was opened with it. If the application makes another in its
+  /// place, the provider goes on with that one. It is then only in error,
+  /// as OpenFeature gives a fatal provider no resolutions, and with passive
+  /// polling only those ask FeatureHub again.
+  Future<void> _reject(fh.FeatureHubConnection connection) async {
+    await _abandon(connection);
+    if (_shutDown) return;
+    final repository = _rejectedRepository = connection.repository;
+    _replaced = repository.connectionFailedStream
+        .where((failed) => !failed)
+        .take(1)
+        .listen((_) async {
+          final other = fh.FeatureHubConnection.openFor(repository);
+          if (other == null) return;
+          _forgetRejected();
+          _connection = other;
+          _emit(
+            ProviderEventType.error,
+            message:
+                '${other.sourceDescription} has not given its features yet: another '
+                'connection has replaced the one that was rejected.',
+            errorCode: ErrorCode.general,
+          );
+          await _attachStores(other, repository.clientContext.generateHeader());
+          if (!_shutDown && identical(_connection, other)) {
+            _awaitFeatures(other);
+          }
+        });
+  }
+
+  void _forgetRejected() {
+    _replaced?.cancel();
+    _replaced = null;
+    _rejectedRepository = null;
+  }
+
   /// The source rejected the provider after initialization had timed out.
   Future<void> _rejectedLate(fh.FeatureHubConnection connection) async {
     if (_shutDown) return;
@@ -592,7 +687,7 @@ final class FeatureHubProvider
       message: _rejected(connection),
       errorCode: ErrorCode.providerFatal,
     );
-    await _abandon(connection);
+    await _reject(connection);
   }
 
   /// Refreshes features that are out of date, without waiting. If a transport
@@ -618,6 +713,7 @@ final class FeatureHubProvider
 
   /// Closes what an initialization that failed has opened.
   Future<void> _abandon(fh.FeatureHubConnection connection) async {
+    _forgetRejected();
     _connection = null;
     _ready = false;
     _lateReady?.cancel();
@@ -643,6 +739,21 @@ final class FeatureHubProvider
   ) async {
     final connection = _current();
     final started = connection != null || _startContext != null;
+    if (_rejectedRepository case final rejected?
+        when !clientEvaluated && !started) {
+      // nothing is asked for it, unless another connection is made
+      try {
+        final mapped = _mapped(newContext);
+        mapped.applyTo(rejected.clientContext);
+        rejected.clientContext.build();
+      } on fh.InvalidContextException catch (e) {
+        _rejectContext(e);
+        return;
+      }
+      _invalidContext = null;
+      _emit(ProviderEventType.contextChanged);
+      return;
+    }
     if (clientEvaluated || !started && !_awaitingContext) {
       // client-evaluated features are evaluated against each new context
       _emit(ProviderEventType.contextChanged);
@@ -715,9 +826,10 @@ final class FeatureHubProvider
   final _attached = <fh.FeatureStore>[];
 
   Future<void> _closeStores() async {
-    final attached = [..._attached];
-    _attached.clear();
-    for (final store in attached) {
+    // (each taken as it is closed, as one may close the provider again)
+    while (_attached.isNotEmpty) {
+      final store = _attached.first;
+      _attached.remove(store);
       try {
         await store.close();
       } catch (e, s) {
@@ -730,20 +842,42 @@ final class FeatureHubProvider
   Future<void> shutdown() async {
     _shutDown = true;
     _ready = false;
+    _forgetRejected();
     await _lateReady?.cancel();
     _lateReady = null;
     await _tracker?.cancel();
     _tracker = null;
     final connection = _current();
     _connection = null;
-    await connection?.close();
-    await _given?.close();
+    final given = _given;
     _given = null;
+    final closesInterceptors = !_interceptorsClosed;
+    _interceptorsClosed = true;
+    // (everything is closed, though one of them fails, and only once, though
+    // one of them closes this again)
+    for (final opened in [connection, given]) {
+      try {
+        await opened?.close();
+      } catch (e, s) {
+        _log.warning(
+          '${opened!.sourceDescription} failed to close',
+          fh.safeError(e),
+          s,
+        );
+      }
+    }
     await _closeStores();
+    if (!closesInterceptors) return;
     for (final interceptor in interceptors) {
-      interceptor.close();
+      try {
+        interceptor.close();
+      } catch (e, s) {
+        _log.warning('A value interceptor failed to close', fh.safeError(e), s);
+      }
     }
   }
+
+  bool _interceptorsClosed = false;
 
   @override
   ResolutionDetails<bool> resolveBooleanValue(

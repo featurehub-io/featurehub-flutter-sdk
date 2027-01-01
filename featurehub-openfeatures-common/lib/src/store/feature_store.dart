@@ -105,8 +105,9 @@ const _placeholderEnvironmentId = '3ea0f571-c153-48bf-9543-df76c6f9ca50';
 /// The FeatureHub providers attach their stores (see their `stores` option)
 /// before connecting to FeatureHub, so features a store holds are available
 /// straight away. A store loads its features into the repository with
-/// [ClientFeatureRepository.notify], giving its own source, and follows the
-/// repository's [ClientFeatureRepository.rawFeatureUpdates], ignoring the
+/// [ClientFeatureRepository.notify], giving its own source, whose name MUST end
+/// in `-store` (`my-cache-store`, say: any other is taken for FeatureHub, see
+/// [isFeatureStoreSource]), and follows the repository's [ClientFeatureRepository.rawFeatureUpdates], ignoring the
 /// updates from its own source.
 abstract interface class FeatureStore {
   /// Loads any features this store holds into [target]'s repository, then
@@ -117,12 +118,18 @@ abstract interface class FeatureStore {
   /// only closes the stores that attached to it, so it does not close one that
   /// threw, which may be another provider's. A store that may yet work (its
   /// server is out of reach, say) does not throw.
+  ///
+  /// The provider waits for this before it connects, so this must not wait for
+  /// the provider to initialize, or for anything else that does.
   Future<void> attach(FeatureStoreTarget target);
 
   /// True if the store is attached and operational.
   bool get connected;
 
-  /// Stops following updates and releases any resources.
+  /// Stops following updates and releases any resources. If it throws, that is
+  /// logged, and everything else is still closed. The provider waits for this
+  /// as it shuts down, or is initialized again after that failed, so this must
+  /// not wait for a provider that is being initialized.
   Future<void> close();
 }
 
