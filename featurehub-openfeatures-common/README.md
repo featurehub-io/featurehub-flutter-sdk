@@ -81,7 +81,9 @@ as it arrives, before catch and release handling, with its source: a
 uses it to keep a copy of the features. The providers attach their `stores`
 before connecting to FeatureHub; a store loads what it holds into the
 repository with `notify(..., source: ...)` and ignores updates from its own
-source. If you use a store without a provider, attach it before you start the
+source. The name of a store of your own must end in `-store`
+(`my-cache-store`, say): features from any other source count as FeatureHub's.
+If you use a store without a provider, attach it before you start the
 connection to FeatureHub: the repository does not repeat what it has already
 received. This is the Dart equivalent of the TypeScript SDK's
 `RawUpdateFeatureListener`.
@@ -380,7 +382,7 @@ sent the context (`sendsContext`) should call `notify`, and
 made with the `contextHeader` it sent. Features fetched for one context can
 arrive after it has changed; given to the repository directly, they would be
 taken for the new context's. If you call the repository's `notify`, leave
-`source` out: any other than the default is taken for a store's.
+`source` out, or give a name that does not end in `-store`, which is a store's.
 
 | Call | When |
 |---|---|

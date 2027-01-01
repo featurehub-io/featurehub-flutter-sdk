@@ -20,6 +20,13 @@
   from `FEATUREHUB_SSE_INITIAL_RETRY_DELAY`, `FEATUREHUB_SSE_MAX_RETRY_DELAY`
   and `FEATUREHUB_SSE_BACKOFF_MULTIPLIER`. Every duration is one number and a
   unit (`ms`, `s`, `m`, `h`); an invalid value is an `ArgumentError`.
+- With a server-evaluated key, each context has a request and a full
+  `waitForReady` of its own, which its resolutions share: a context that
+  FeatureHub never answers for does not use up the time of the next. A
+  resolution whose context the application has changed since ends at once: it
+  never has the newer one's value, nor changes the context back.
+- Shutting down closes the connection and every store and interceptor, once
+  each, though one of them fails to close, which is logged.
 - A `readTimeout` option for streaming connections.
 - A provider that is stale, as its source stopped for good, reports `PROVIDER_READY`
   again once another connection has replaced that one and its features arrive.

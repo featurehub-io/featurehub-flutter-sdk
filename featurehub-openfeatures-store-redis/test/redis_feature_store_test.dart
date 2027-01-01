@@ -352,6 +352,23 @@ void main() {
       expect(stored().map((f) => f.id), ['other']);
     });
 
+    // conformance: own-store-is-a-store
+    for (final (source, written) in [
+      ('my-cache-store', false),
+      ('my-cache', true),
+    ]) {
+      test(
+        'features from $source are ${written ? '' : 'not '}written',
+        () async {
+          repo.notify(SSEResultState.features, [
+            _feature('tofu', 1),
+          ], source: source);
+          await _settle();
+          expect(redis.data.containsKey(_featuresKey), written);
+        },
+      );
+    }
+
     test('features another store supplied are not written', () async {
       repo.notify(SSEResultState.features, [
         _feature('chago', 0),

@@ -226,44 +226,146 @@ void main() {
   }
 
   for (final caught in [false, true]) {
+    // conformance renamed-feature-store
     test('older copies in a store, under any keys and in any order, change '
         'nothing${caught ? ', with catch and release' : ''}', () async {
-      List<List<T>> pick<T>(List<T> from, int n) => n == 0
-          ? [[]]
-          : [
-              for (final x in from)
-                for (final rest in pick([...from]..remove(x), n - 1))
-                  [x, ...rest],
-            ];
-      const held = ['fiona', 'chago', 'tofu'];
       hold([]);
-      for (final keys in pick([...held, 'uni'], 3)) {
-        for (final versions in [
-          for (var i = 0; i < 27; i++) [i % 3 - 1, i ~/ 3 % 3 - 1, i ~/ 9 - 1],
-        ]) {
-          for (final order in pick([0, 1, 2], 3)) {
-            final other = ClientFeatureRepository();
-            other
-              ..notify(SSEResultState.features, [
-                for (var i = 0; i < 3; i++)
-                  feature('$i', held[i], version: 5 + i),
-              ])
-              ..catchAndReleaseMode = caught
-              ..notify(SSEResultState.features, [
-                for (final i in order)
-                  // (up to the version held)
-                  feature('$i', keys[i], version: 4 + i + versions[i]),
-              ], source: 'a-store');
-            await other.release();
-            expect(
-              {for (final f in other.featureStates) f.id: (f.key, f.version)},
-              {for (var i = 0; i < 3; i++) '$i': (held[i], 5 + i)},
-              reason: 'stored under $keys, $versions, order $order',
-            );
-            other.shutdown();
-          }
+      const held = ['fiona', 'chago', 'tofu'];
+      const stored = [...held, 'uni'];
+      const orders = [
+        [0, 1, 2],
+        [0, 2, 1],
+        [1, 0, 2],
+        [1, 2, 0],
+        [2, 0, 1],
+        [2, 1, 0],
+      ];
+      for (var n = 0; n < 64 * 27; n++) {
+        final keys = [
+          for (final i in [1, 4, 16]) stored[n ~/ i % 4],
+        ];
+        final older = [
+          for (final i in [64, 192, 576]) n ~/ i % 3,
+        ];
+        // (one with the key held is the one held)
+        if ([0, 1, 2].any((i) => keys[i] == held[i] && older[i] > 0)) continue;
+        for (final order in orders) {
+          final other = ClientFeatureRepository();
+          other
+            ..notify(SSEResultState.features, [
+              for (var i = 0; i < 3; i++)
+                feature('$i', held[i], version: 5 + i),
+            ])
+            ..catchAndReleaseMode = caught;
+          var told = 0;
+          other.featuresChangedStream.listen((_) => told++);
+          other.notify(SSEResultState.features, [
+            for (final i in order)
+              feature('$i', keys[i], version: 5 + i - older[i]),
+          ], source: 'a-store');
+          await other.release();
+          await Future<void>.value();
+          expect(
+            {for (final f in other.featureStates) f.id: (f.key, f.version)},
+            {for (var i = 0; i < 3; i++) '$i': (held[i], 5 + i)},
+            reason: 'stored under $keys, $older older, order $order',
+          );
+          expect(told, 0);
+          other.shutdown();
         }
       }
+    });
+
+    // repository.out_of_date_store.key_held_twice
+    for (final reversed in [false, true]) {
+      test('a store with a key twice, one of them out of date: the other is '
+          'used${reversed ? ', in the other order' : ''}'
+          '${caught ? ', with catch and release' : ''}', () async {
+        hold([feature('1', 'fiona'), feature('2', 'chago')]);
+        repo.catchAndReleaseMode = caught;
+        final stored = [
+          feature('1', 'fiona', version: 2, value: 'newer'),
+          feature('2', 'fiona'),
+        ];
+        repo.notify(
+          SSEResultState.features,
+          reversed ? stored.reversed.toList() : stored,
+          source: 'a-store',
+        );
+        await repo.release();
+        expect([value('fiona'), value('chago')], ['newer', 'from 2']);
+      });
+
+      // repository.out_of_date_store.key_in_use
+      test('a renamed feature keeps its key when a store\'s copy is older'
+          '${reversed ? ', in the other order' : ''}'
+          '${caught ? ', with catch and release' : ''}', () async {
+        hold([feature('1', 'chago', version: 2)]);
+        repo.catchAndReleaseMode = caught;
+        final stored = [
+          feature('1', 'fiona'),
+          feature('2', 'chago', version: 5),
+        ];
+        repo.notify(
+          SSEResultState.features,
+          reversed ? stored.reversed.toList() : stored,
+          source: 'a-store',
+        );
+        await repo.release();
+        expect([value('fiona'), value('chago')], [null, 'from 1']);
+      });
+    }
+  }
+
+  for (final version in [1, 2]) {
+    for (var order = 0; order < 6; order++) {
+      test(
+        'two features, one at version $version, with a key that is in use keep '
+        'their own (order $order)',
+        () {
+          hold([
+            feature('1', 'chago', version: 2),
+            feature('2', 'juad'),
+            feature('3', 'fiona'),
+          ]);
+          final left = [
+            feature('1', 'uni'),
+            feature('2', 'chago', version: 2, value: 'newer'),
+            feature('3', 'chago', version: version, value: 'newer'),
+          ];
+          repo.notify(SSEResultState.features, [
+            left.removeAt(order ~/ 2),
+            left.removeAt(order % 2),
+            left.single,
+          ], source: 'a-store');
+          expect(
+            [
+              for (final k in ['chago', 'juad', 'fiona', 'uni']) value(k),
+            ],
+            ['from 1', 'from 2', 'from 3', null],
+          );
+        },
+      );
+    }
+  }
+
+  for (final reversed in [false, true]) {
+    test('a feature whose newer copy has a key that is in use keeps its own'
+        '${reversed ? ', in the other order' : ''}', () {
+      hold([feature('1', 'chago', version: 2), feature('2', 'juad')]);
+      final stored = [
+        feature('1', 'uni'),
+        feature('2', 'chago', version: 2, value: 'newer'),
+      ];
+      repo.notify(
+        SSEResultState.features,
+        reversed ? stored.reversed.toList() : stored,
+        source: 'a-store',
+      );
+      expect(
+        [value('chago'), value('juad'), value('uni')],
+        ['from 1', 'from 2', null],
+      );
     });
   }
 

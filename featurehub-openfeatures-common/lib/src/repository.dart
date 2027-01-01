@@ -514,9 +514,8 @@ class ClientFeatureRepository {
   ///
   /// [source] is where the data came from: FeatureHub by default, or e.g. a
   /// [FeatureStore] loading the features it holds. It is passed on with
-  /// [rawFeatureUpdates]. Any other than the default is taken for a store's, so
-  /// a transport of your own must not give one: its features would not count as
-  /// the source's answer.
+  /// [rawFeatureUpdates]. A name that ends in `-store` is a store's, your own
+  /// included ([isFeatureStoreSource]). Any other stands for FeatureHub.
   ///
   /// A full set replaces a held feature with a newer one. One from FeatureHub
   /// (the default [source]) also replaces a held feature that has the same key
@@ -574,7 +573,7 @@ class ClientFeatureRepository {
               contextHeader: header,
             ),
           );
-          final fromSource = source == featureHubEdgeSource;
+          final fromSource = !isFeatureStoreSource(source);
           if (fromSource) {
             _sourceSetReceived = true;
             _sourceSetsReceived++;
@@ -641,9 +640,9 @@ class ClientFeatureRepository {
             ),
           );
           if (_contextChanging) break;
-          final feature = source == featureHubEdgeSource
-              ? received
-              : _notOutdated([received]).single;
+          final feature = isFeatureStoreSource(source)
+              ? _notOutdated([received]).single
+              : received;
           if (_catchActive) {
             _catchUpdatedFeatures([feature]);
             _caughtFullSetKeys?.add(feature.key);
@@ -1207,10 +1206,15 @@ class ClientFeatureRepository {
     _newFeatureStateAvailableListeners.close();
     _featuresChangedListeners.close();
     _rawUpdates.close();
-    for (final h in _featureValueInterceptors) {
-      h.interceptor?.close();
-    }
+    final interceptors = [..._featureValueInterceptors];
     _featureValueInterceptors.clear();
+    for (final h in interceptors) {
+      try {
+        h.interceptor?.close();
+      } catch (e, s) {
+        _log.warning('A value interceptor failed to close', safeError(e), s);
+      }
+    }
     shutdownFeatures();
   }
 }

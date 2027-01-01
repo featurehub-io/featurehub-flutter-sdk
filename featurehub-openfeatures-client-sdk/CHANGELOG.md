@@ -16,6 +16,8 @@
   `repository`.
 - A poll interval of 0 polls once; any other must be at least 5 seconds.
 - A `readTimeout` option for streaming connections (`dart:io` only).
+- Shutting down closes the connection and every store and interceptor, once
+  each, though one of them fails to close, which is logged.
 - A provider that is stale, as its source stopped for good, reports `ready`
   again once another connection has replaced that one and its features arrive.
 - A provider whose connection was rejected before any features goes on with

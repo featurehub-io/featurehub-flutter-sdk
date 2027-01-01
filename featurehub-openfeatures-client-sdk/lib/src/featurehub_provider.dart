@@ -413,9 +413,33 @@ final class FeatureHubProvider
       if (!clientEvaluated) await onContextChanged(context, context);
       return initializing;
     }
+    if (_hasAskedOnce) {
+      _emit(ProviderEventType.ready);
+      return;
+    }
     return _initializing = _initialize(
       context,
     ).whenComplete(() => _initializing = null);
+  }
+
+  /// Whether this has the features its only request brought (a client-evaluated
+  /// key and a poll interval of 0): initialising it again asks for nothing.
+  bool get _hasAskedOnce {
+    final connection = _current();
+    return clientEvaluated &&
+        _ready &&
+        mode != fh.FeatureHubUpdateMode.streaming &&
+        pollInterval == Duration.zero &&
+        connection != null &&
+        !connection.customTransport &&
+        identical(
+          fh.FeatureHubConnection.openFor(connection.repository),
+          connection,
+        ) &&
+        !connection.connectionFailed &&
+        !connection.environmentStale &&
+        !connection.onlyRequestFailed &&
+        connection.repository.sourceAnswered;
   }
 
   Future<void> _initialize(EvaluationContext context) async {
@@ -802,9 +826,10 @@ final class FeatureHubProvider
   final _attached = <fh.FeatureStore>[];
 
   Future<void> _closeStores() async {
-    final attached = [..._attached];
-    _attached.clear();
-    for (final store in attached) {
+    // (each taken as it is closed, as one may close the provider again)
+    while (_attached.isNotEmpty) {
+      final store = _attached.first;
+      _attached.remove(store);
       try {
         await store.close();
       } catch (e, s) {
@@ -824,14 +849,35 @@ final class FeatureHubProvider
     _tracker = null;
     final connection = _current();
     _connection = null;
-    await connection?.close();
-    await _given?.close();
+    final given = _given;
     _given = null;
+    final closesInterceptors = !_interceptorsClosed;
+    _interceptorsClosed = true;
+    // (everything is closed, though one of them fails, and only once, though
+    // one of them closes this again)
+    for (final opened in [connection, given]) {
+      try {
+        await opened?.close();
+      } catch (e, s) {
+        _log.warning(
+          '${opened!.sourceDescription} failed to close',
+          fh.safeError(e),
+          s,
+        );
+      }
+    }
     await _closeStores();
+    if (!closesInterceptors) return;
     for (final interceptor in interceptors) {
-      interceptor.close();
+      try {
+        interceptor.close();
+      } catch (e, s) {
+        _log.warning('A value interceptor failed to close', fh.safeError(e), s);
+      }
     }
   }
+
+  bool _interceptorsClosed = false;
 
   @override
   ResolutionDetails<bool> resolveBooleanValue(

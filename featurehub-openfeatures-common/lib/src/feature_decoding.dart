@@ -81,9 +81,11 @@ List<FeatureState> withoutOutdated(
   final current = <FeatureState>[];
   for (final f in features) {
     final k = known[f.id];
+    // (under another key, an older copy is from before the rename as well)
     if (k != null &&
-        k.version == f.version &&
-        (k.key != f.key || k.type != f.type)) {
+        (k.key != f.key
+            ? f.version <= k.version
+            : f.version == k.version && k.type != f.type)) {
       if (k.key != f.key) taken[k.key] = k.id;
       current.add(k);
     } else {

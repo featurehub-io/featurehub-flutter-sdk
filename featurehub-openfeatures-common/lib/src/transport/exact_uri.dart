@@ -4,6 +4,8 @@
 /// featurehub_edge.request_url.sent_as_built).
 library;
 
+import 'dart:async';
+
 import 'package:dio/dio.dart';
 
 import 'edge_request.dart' show isProtocolHeader, withoutProtocolHeaders;
@@ -220,6 +222,35 @@ class ExactUriDio with DioMixin implements Dio {
   void close({bool force = false}) => _dio.close(force: force);
 }
 
+/// The name in a request's [Options.extra] of the [CancelToken] to send it
+/// with, for a caller (the generated API) that takes only [Options].
+const cancelTokenExtra = 'featurehub.cancelToken';
+
+/// A request that is cancelled if the context changes before it is answered
+/// (featurehub-protocol.yaml providers.context_change.requests.superseded).
+class SupersededRequest {
+  /// What the request must be sent with.
+  final token = CancelToken();
+  final _cancelled = Completer<void>();
+
+  /// Cancels the request, and ends [unlessCancelled] even if the HTTP client
+  /// cannot.
+  void cancel() {
+    if (_cancelled.isCompleted) return;
+    _cancelled.complete();
+    token.cancel('the context has changed');
+  }
+
+  /// Ends when [request] does, or without an error once it is cancelled.
+  Future<void> unlessCancelled(Future<void> request) async {
+    try {
+      await Future.any([request, _cancelled.future]);
+    } catch (_) {
+      if (!_cancelled.isCompleted) rethrow;
+    }
+  }
+}
+
 class _ExactUriOptions extends RequestOptions {
   _ExactUriOptions(RequestOptions o)
     : super(
@@ -227,14 +258,14 @@ class _ExactUriOptions extends RequestOptions {
         data: o.data,
         onReceiveProgress: o.onReceiveProgress,
         onSendProgress: o.onSendProgress,
-        cancelToken: o.cancelToken,
+        cancelToken: o.cancelToken ?? o.extra[cancelTokenExtra] as CancelToken?,
         method: o.method,
         sendTimeout: o.sendTimeout,
         receiveTimeout: o.receiveTimeout,
         connectTimeout: o.connectTimeout,
         queryParameters: o.queryParameters,
         baseUrl: o.baseUrl,
-        extra: o.extra,
+        extra: {...o.extra}..remove(cancelTokenExtra),
         headers: o.headers,
         preserveHeaderCase: o.preserveHeaderCase,
         responseType: o.responseType,

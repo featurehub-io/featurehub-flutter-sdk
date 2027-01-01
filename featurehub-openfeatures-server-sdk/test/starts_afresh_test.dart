@@ -8,7 +8,12 @@ import 'dart:io';
 import 'package:featurehub_client_api/api.dart' show SSEResultState;
 import 'package:featurehub_openfeatures_server_sdk/featurehub_openfeatures_server_sdk.dart';
 import 'package:featurehub_openfeatures_common/featurehub_openfeatures_common.dart'
-    show ClientFeatureRepository, FeatureHubConnection, Readyness;
+    show
+        ClientFeatureRepository,
+        FeatureHubConnection,
+        FeatureStore,
+        FeatureStoreTarget,
+        Readyness;
 import 'package:featurehub_openfeatures_common/src/transport/polling_limits.dart';
 import 'package:openfeature_dart_server_sdk/evaluation_context.dart';
 import 'package:openfeature_dart_server_sdk/feature_provider.dart';
@@ -173,6 +178,25 @@ void main() {
     expect(contexts, hasLength(2));
   });
 
+  test('initialised again while running with a store\'s features, an interval '
+      'of 0 and a client-evaluated key: it asks once more until a request has '
+      'succeeded', () async {
+    final provider = FeatureHubProvider(
+      host: 'http://127.0.0.1:${server.port}',
+      apiKey: 'default/env/key*x',
+      mode: FeatureHubUpdateMode.passivePolling,
+      pollInterval: Duration.zero,
+      stores: [_Stored()],
+    );
+    addTearDown(provider.shutdownProvider);
+    statuses = [503, 503];
+    for (final requests in [1, 2, 3, 3]) {
+      await provider.initializeProvider(_plan('free'));
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      expect(contexts, hasLength(requests));
+    }
+  });
+
   // providers.events: rejected before any features, then replaced
   for (final late in [false, true]) {
     for (final next in ['features', 'a 503 first', 'a 403', 'held back']) {
@@ -332,4 +356,24 @@ void main() {
       expect(FeatureHubConnection.openFor(repository), second);
     },
   );
+}
+
+class _Stored implements FeatureStore {
+  @override
+  bool get connected => true;
+
+  @override
+  Future<void> attach(FeatureStoreTarget target) async =>
+      target.repository.notify(SSEResultState.features, [
+        {
+          'id': '1',
+          'key': 'tofu',
+          'version': 0,
+          'type': 'STRING',
+          'value': 'stored',
+        },
+      ], source: 'fiona-store');
+
+  @override
+  Future<void> close() async {}
 }

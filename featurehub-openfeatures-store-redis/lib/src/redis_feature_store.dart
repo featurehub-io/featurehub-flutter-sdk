@@ -421,7 +421,7 @@ class RedisFeatureStore implements SharedFeatureStore {
   void _update(RawFeatureUpdate update) {
     // only FeatureHub's own features are shared: not those this store loaded,
     // nor those another store (e.g. a local YAML file) supplied
-    if (update.source != featureHubEdgeSource) return;
+    if (isFeatureStoreSource(update.source)) return;
     final Future<bool> Function() handler;
     final List<FeatureState>? Function(List<FeatureState>? known) change;
     // what the update removes, as this process last saw it

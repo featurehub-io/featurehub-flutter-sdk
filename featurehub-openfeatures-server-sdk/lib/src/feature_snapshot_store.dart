@@ -115,7 +115,7 @@ class FeatureSnapshotStore implements FeatureStore {
     if (update.source == snapshotStoreSource) return;
     switch (update) {
       case FeaturesReceived(:final features):
-        if (update.source == featureHubEdgeSource) _sourceSetReceived = true;
+        if (!isFeatureStoreSource(update.source)) _sourceSetReceived = true;
         _replace(_current(features, update.source));
       case FeatureReceived(feature: final received):
         final feature = _current([received], update.source).single;
@@ -138,7 +138,7 @@ class FeatureSnapshotStore implements FeatureStore {
   /// What the repository makes of [features]: the updates followed carry what
   /// a store sent, whether or not the repository applied it.
   List<FeatureState> _current(List<FeatureState> features, String source) =>
-      _sourceSetReceived && source != featureHubEdgeSource
+      _sourceSetReceived && isFeatureStoreSource(source)
       ? withoutOutdated(features, _copy)
       : features;
 

@@ -155,27 +155,31 @@ void main() {
     }
   }
 
-  test(
-    'a client-evaluated key with an interval of 0 asks again each time it is '
-    'initialised again',
-    () async {
+  // polling_transport.context_changed.initialised_again
+  for (final stored in [false, true]) {
+    test('initialised again with a client-evaluated key and an interval of 0, '
+        'it asks once more until a request has succeeded'
+        '${stored ? ', with a store\'s features' : ''}', () async {
       final provider = FeatureHubProvider(
         host: 'http://127.0.0.1:${server.port}',
         apiKey: 'default/env/key*x',
         mode: FeatureHubUpdateMode.passivePolling,
         pollInterval: Duration.zero,
+        stores: [if (stored) _Stored()],
       );
       addTearDown(provider.shutdown);
-      statuses = [503];
-      await provider.initialize(_plan('free')).catchError((_) {});
-      expect(contexts, hasLength(1));
-      await provider.initialize(_plan('free'));
-      expect(contexts, hasLength(2));
-      expect(provider.repository!.readyness, Readyness.Ready);
-      await provider.initialize(_plan('free'));
-      expect(contexts, hasLength(3));
-    },
-  );
+      statuses = [503, 503];
+      for (final requests in [1, 2, 3, 3]) {
+        await provider.initialize(_plan('free'));
+        await Future<void>.delayed(const Duration(milliseconds: 100));
+        expect(contexts, hasLength(requests));
+      }
+      expect(
+        provider.resolveStringValue('tofu', 'the default', _plan('free')).value,
+        'null',
+      );
+    });
+  }
 
   test('a listener told that the plan is changing changes it again: the older '
       'one is not asked for after it, nor used', () async {

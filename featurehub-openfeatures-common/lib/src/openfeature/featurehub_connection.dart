@@ -312,6 +312,10 @@ class FeatureHubConnection {
   /// a server-evaluated key is for the same one user.
   /// Without a [context] it fetches the features for the one the user has now.
   /// If this has itself been replaced, the newest one is started instead.
+  ///
+  /// Started again, it does nothing more, except with a client-evaluated key
+  /// and a poll interval of zero: if no request has succeeded yet, it makes
+  /// one more, as nothing else would.
   Future<void> start({
     MappedContext? context,
     bool userKnown = true,
@@ -330,7 +334,7 @@ class FeatureHubConnection {
       }
       return;
     }
-    if (_started) return;
+    if (_started) return _initialisedAgain();
     if (context != null) {
       repository.clientContext.checkUser(context.userkey, userKnown: userKnown);
     }
@@ -370,6 +374,19 @@ class FeatureHubConnection {
     // a transport whose features are still fresh would not ask for these
     await (changed ? Future.wait([started, _requestContext()]) : started);
   }
+
+  Future<void> _initialisedAgain() async {
+    if (!clientEvaluated || !onlyRequestFailed || _answered) return;
+    if (_closed.value || connectionFailed || environmentStale) return;
+    final asked = _requestContext();
+    // (with a store's features in use, nothing waits for it, as at the start)
+    if (repository.readyness != Readyness.Ready) return asked;
+    asked.ignore();
+  }
+
+  /// Whether this connection's source has sent a full set, since the context
+  /// last changed: not a store, nor the connection this replaced.
+  bool get _answered => repository.sourceSetsReceived != _setsBefore;
 
   /// The connection that has replaced this one, which is closed: it is asked
   /// for what this one would be.
@@ -621,10 +638,7 @@ class FeatureHubConnection {
         // a store's features, or those of the connection this replaced, are
         // this context's, but are not this one's answer: they stay in use while
         // it is asked again
-        if (askAgain &&
-            given &&
-            repository.sourceSetsReceived == _setsBefore &&
-            _contextRequestFailed) {
+        if (askAgain && given && !_answered && _contextRequestFailed) {
           if (repository.readyness != Readyness.Ready) {
             return _askForContext(_contextArrived(timeout));
           }
@@ -655,7 +669,11 @@ class FeatureHubConnection {
     final refreshed = _contextArrived(timeout);
 
     context.applyTo(repository.clientContext);
+    final requests = _contextRequests;
     repository.clientContext.build(userKnown: userKnown);
+    // a handler told of it has changed the context again, and that one has been
+    // asked for: this waits for its features
+    if (requests != _contextRequests) return _untilOnlyRequestFails(refreshed);
     return _askForContext(refreshed);
   }
 
@@ -665,8 +683,9 @@ class FeatureHubConnection {
   Future<Readyness> _askForContext(Future<Readyness> arrived) async {
     // a transport may only return once it has the features (a poll): the
     // wait is still bounded
+    // (before it is made: the transport may have the context changed again)
+    final request = _contextRequests + 1;
     final changed = _requestContext();
-    final request = _contextRequests;
     try {
       await Future.any<Object?>([changed, arrived]);
     } catch (_) {

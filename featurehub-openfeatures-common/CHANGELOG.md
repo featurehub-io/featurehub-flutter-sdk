@@ -10,6 +10,9 @@ OpenFeature providers for Dart.
 * While a changed context's features are awaited, a single feature or a delete changes nothing: the features held are
   those from before the change, and the new full set replaces them. When streaming, no `Last-Event-ID` is kept until a
   connection has sent a full set
+* A poll for a context that has changed since is cancelled, so the new context's is made at once: it used to wait for the
+  old one's answer, for as long as that took
+* `ClientFeatureRepository.shutdown()` closes every interceptor, though one of them fails to close, which is logged
 * A `RawFeatureUpdate` has the `contextHeader` it arrived for, as the context may have changed by the time a store is told
 * `decodeFeatureStates`, for stores, skips entries that are not valid features, and throws if none of them is
 * A cancelled `ProviderStateTracker` reports nothing more, even if `cancel()` is not awaited
@@ -43,6 +46,11 @@ OpenFeature providers for Dart.
   `setContext` with the same context asks for them again. Those held stay in use meanwhile
 * A `FeatureHubReceiver` ignores what it is given once a connection with another transport has replaced its own, such as
   what a transport that was still starting then brings
+* A source whose name ends in `-store` is a store (`isFeatureStoreSource`), one of your own included. Any other stands
+  for FeatureHub: its full set is the source's answer, and a shared store keeps it
+* `FeatureHubConnection.start` called again makes one more request if a client-evaluated key's only request (a poll
+  interval of 0) failed and none has succeeded since. So does initialising a provider again
+* A renamed feature keeps its key when a store's copy of it is older, not only when it has the same version
 * A store's old copies of features that have since been renamed no longer remove one of them from the repository, when
   one's old key is another's new one
 * If a `ClientContext` change handler builds the context again, the other handlers are only told of the newer one

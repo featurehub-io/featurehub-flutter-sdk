@@ -5,6 +5,11 @@ import '../transport/safe_text.dart';
 /// The source of updates from FeatureHub Edge (streaming or polling).
 const featureHubEdgeSource = 'featurehub-edge';
 
+/// Whether [source] is a [FeatureStore]'s: its name ends in `-store`, as that
+/// of your own store must. Any other stands for FeatureHub, whatever it is
+/// called.
+bool isFeatureStoreSource(String source) => source.endsWith('-store');
+
 /// A feature change received by a repository, before any catch and release
 /// handling: exactly what arrived, and where from.
 ///
@@ -16,7 +21,7 @@ const featureHubEdgeSource = 'featurehub-edge';
 sealed class RawFeatureUpdate {
   /// Where the update came from: [featureHubEdgeSource] for FeatureHub,
   /// otherwise the source given to [ClientFeatureRepository.notify] (e.g. a
-  /// store replaying the features it holds).
+  /// store replaying the features it holds: see [isFeatureStoreSource]).
   final String source;
 
   /// The context the repository had when the update arrived, as its

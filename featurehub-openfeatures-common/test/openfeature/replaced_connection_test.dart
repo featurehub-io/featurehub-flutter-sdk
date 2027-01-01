@@ -287,7 +287,7 @@ void main() {
             'version': 1,
             'type': 'STRING',
             'value': 'char-siu',
-          }, source: 'a store');
+          }, source: 'a-store');
           expect(repo.getString('tofu'), 'plain');
           if (closed) await old.close();
 
