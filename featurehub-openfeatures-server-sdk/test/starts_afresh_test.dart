@@ -178,6 +178,51 @@ void main() {
     expect(contexts, hasLength(2));
   });
 
+  // polling_transport.context_changed.initialised_again
+  for (final context in [
+    const EvaluationContext(attributes: {}),
+    _plan('free'),
+    _plan('paid'),
+  ]) {
+    test('a server-evaluated key with an interval of 0, whose replacement\'s '
+        'first request failed, asks once more when it is initialised again with '
+        '${context.attributes}', () async {
+      FeatureHubConnection connect([ClientFeatureRepository? repository]) =>
+          FeatureHubConnection(
+            host: 'http://127.0.0.1:${server.port}',
+            apiKey: 'default/env/key',
+            repository: repository,
+            mode: FeatureHubUpdateMode.passivePolling,
+            pollInterval: Duration.zero,
+          );
+      final provider = FeatureHubProvider(
+        host: 'http://127.0.0.1:${server.port}',
+        apiKey: 'default/env/key',
+        mode: FeatureHubUpdateMode.passivePolling,
+        pollInterval: Duration.zero,
+        connectionFactory: (_) => connect(),
+      );
+      addTearDown(provider.shutdownProvider);
+      await provider.initializeProvider(_plan('free'));
+      // (one has succeeded: nothing is asked)
+      await provider.initializeProvider(context);
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      expect(contexts, hasLength(1));
+      statuses = [503];
+      await connect(provider.repository).startAndWait(_wait);
+      // (with features in use, nothing waits for the request)
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      expect(contexts, hasLength(2));
+      for (var i = 0; i < 2; i++) {
+        await provider.initializeProvider(context);
+        await Future<void>.delayed(const Duration(milliseconds: 100));
+        expect(contexts, List.filled(3, 'plan=free,userkey=ling'));
+      }
+      expect(provider.repository!.readyness, Readyness.Ready);
+      expect(provider.repository!.evaluate('tofu').value, 'free');
+    });
+  }
+
   test('initialised again while running with a store\'s features, an interval '
       'of 0 and a client-evaluated key: it asks once more until a request has '
       'succeeded', () async {

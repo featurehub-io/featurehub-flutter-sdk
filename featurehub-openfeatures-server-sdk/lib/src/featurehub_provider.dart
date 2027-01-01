@@ -739,7 +739,7 @@ class FeatureHubProvider
       _connection = connection;
       _connected = true;
       connection.repository.catchAndReleaseMode = _catchAndReleaseMode;
-      if (!clientEvaluated) _followContext(connection.repository.clientContext);
+      if (!clientEvaluated) _followContext(connection.repository);
       for (final interceptor in interceptors) {
         connection.repository.addValueInterceptor(interceptor);
       }
@@ -839,10 +839,9 @@ class FeatureHubProvider
         // (no event: it is as ready as it was)
         throw ProviderException(e.message, code: ErrorCode.INVALID_CONTEXT);
       }
-    } else {
-      // (it only asks if its one request failed, and nothing else would)
-      connection.start().ignore();
     }
+    // (it only asks if its one request failed, and nothing else would)
+    connection.start().ignore();
     _becomeReady(connection);
   }
 
@@ -1313,12 +1312,10 @@ class FeatureHubProvider
   int _ownChanges = 0;
 
   /// Has the resolutions for other contexts end at once when the application
-  /// changes the context itself: they never change it back.
-  void _followContext(ClientContext clientContext) {
-    var seen = clientContext.changes;
-    clientContext.registerChangeHandler((header) async {
-      if (clientContext.changes == seen) return;
-      seen = clientContext.changes;
+  /// changes the context itself, or gives the one it has again: they never
+  /// change it back.
+  void _followContext(ClientFeatureRepository repository) {
+    void given(String? header) {
       if (_changingTo case final turn? when turn.header == header) return;
       _ownChanges++;
       for (final turn in [..._turns.values]) {
@@ -1326,7 +1323,15 @@ class FeatureHubProvider
         _turns.remove(turn.context.header);
         turn.overtake();
       }
+    }
+
+    // (it is called as it is registered)
+    var registered = false;
+    repository.clientContext.registerChangeHandler((header) async {
+      if (registered) given(header);
     }).ignore();
+    registered = true;
+    FeatureHubConnection.onContextGivenAgain(repository, given);
   }
 
   /// The connection that has replaced [asked], or [asked].

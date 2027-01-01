@@ -1154,6 +1154,77 @@ void main() {
     });
   }
 
+  test(
+    'started again with a server-evaluated key and an interval of 0, it asks '
+    'once more until a request has succeeded, for any plan',
+    () async {
+      final connection = connect(interval: Duration.zero);
+      statuses = [503, 503];
+      await connection.startAndWait(_wait, context: _plan('free'));
+      for (final requests in [2, 3, 3]) {
+        await connection.start();
+        await Future<void>.delayed(_settle);
+        expect(contexts, List.filled(requests, 'plan=free,userkey=ling'));
+      }
+      expect(repo.readyness, Readyness.Ready);
+      // (one has succeeded, so only asking for the context itself asks again)
+      statuses = [503];
+      await connection.setContext(_plan('paid'), _wait);
+      expect(contexts, hasLength(4));
+      await connection.start();
+      await Future<void>.delayed(_settle);
+      expect(contexts, hasLength(4));
+      await connection.setContext(_plan('paid'), _wait);
+      expect(contexts, hasLength(5));
+    },
+  );
+
+  test(
+    'a transport told of a plan, or closed, that changes it: the last one is '
+    'asked for',
+    () async {
+      final told = <String>[];
+      late FeatureHubConnection newest;
+      FeatureHubConnection make({String? onTold, String? onClose}) {
+        late final FeatureHubConnection made;
+        return made = newest = FeatureHubConnection(
+          host: 'http://kwong.test',
+          apiKey: 'default/env/key',
+          repository: repo,
+          transportFactory: (target) => _Changing(
+            target,
+            told,
+            onTold: () {
+              if (onTold != null && told.last == 'paid') {
+                made.setContext(_plan(onTold), _wait).ignore();
+              }
+            },
+            onClose: () {
+              if (onClose != null) {
+                made.setContext(_plan(onClose), _wait).ignore();
+              }
+            },
+          ),
+        );
+      }
+
+      final first = make(onTold: 'gold', onClose: 'basic');
+      await first.startAndWait(_wait, context: _plan('free'));
+      await first.setContext(_plan('paid'), _wait);
+      expect(told, ['free', 'paid', 'gold']);
+      expect(repo.evaluate('tofu').value, 'gold');
+
+      final second = make();
+      addTearDown(second.close);
+      await second.startAndWait(_wait);
+      await pumpEventQueue();
+      expect(identical(newest, second), true);
+      expect(told.last, 'basic');
+      expect(repo.evaluate('tofu').value, 'basic');
+      expect(repo.readyness, Readyness.Ready);
+    },
+  );
+
   test('an empty set is an answer', () async {
     final transport = _FailsFirst(changes: 0);
     final connection = FeatureHubConnection(
@@ -1453,5 +1524,44 @@ class _ChangesAgain extends _Reused {
     // (the older change's error comes first)
     await Future<void>.delayed(_settle);
     return super.contextChanged();
+  }
+}
+
+/// An application's own transport, which may change the user's plan when it is
+/// told of one, or closed.
+class _Changing extends _Idle {
+  final FeatureHubTransportTarget target;
+  final List<String> told;
+  final void Function() onTold;
+  final void Function() onClose;
+  var _closed = false;
+
+  _Changing(
+    this.target,
+    this.told, {
+    required this.onTold,
+    required this.onClose,
+  });
+
+  @override
+  Future<void> start() => contextChanged();
+
+  @override
+  Future<void> contextChanged() async {
+    final plan = target.contextAttributes['plan']!.single;
+    final receiver = target.receiver(forContext: target.contextHeader);
+    told.add(plan);
+    onTold();
+    await Future<void>.delayed(const Duration(milliseconds: 10));
+    receiver.notify(SSEResultState.features, [
+      {'id': '1', 'key': 'tofu', 'version': 1, 'type': 'STRING', 'value': plan},
+    ]);
+  }
+
+  @override
+  Future<void> close() async {
+    if (_closed) return;
+    _closed = true;
+    onClose();
   }
 }

@@ -195,7 +195,9 @@ process must keep that store up to date. See the
   without one, as OpenFeature's global context often is, fails with
   `INVALID_CONTEXT`, as another user's does. Or create a new provider.
   Initialized again while it is running, for a second OpenFeature domain say,
-  it goes on as it was, and needs no `targetingKey`.
+  it goes on as it was, and needs no `targetingKey`. It makes no request, unless
+  `pollInterval` is 0 and no request of its connection has succeeded: it then
+  makes one more, for the context the user has now.
 
   If that one user's own attributes change, the bundle is fetched again
   for the new context. The resolution that changes it, and every resolution after it

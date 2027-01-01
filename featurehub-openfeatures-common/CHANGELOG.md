@@ -48,8 +48,8 @@ OpenFeature providers for Dart.
   what a transport that was still starting then brings
 * A source whose name ends in `-store` is a store (`isFeatureStoreSource`), one of your own included. Any other stands
   for FeatureHub: its full set is the source's answer, and a shared store keeps it
-* `FeatureHubConnection.start` called again makes one more request if a client-evaluated key's only request (a poll
-  interval of 0) failed and none has succeeded since. So does initialising a provider again
+* `FeatureHubConnection.start` called again makes one more request if its only request (a poll interval of 0) failed and
+  none of its own has succeeded. So does initialising a provider again
 * A renamed feature keeps its key when a store's copy of it is older, not only when it has the same version
 * A store's old copies of features that have since been renamed no longer remove one of them from the repository, when
   one's old key is another's new one

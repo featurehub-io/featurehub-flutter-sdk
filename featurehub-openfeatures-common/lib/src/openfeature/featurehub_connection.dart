@@ -87,6 +87,9 @@ class FeatureHubConnection {
   /// the context last changed: any after it are this connection's answer.
   int _setsBefore = 0;
 
+  /// As [_setsBefore], when this was made.
+  int _setsWhenMade = 0;
+
   /// Whether [setContext], or the connection this one replaces, has given a
   /// context.
   bool _contextSet = false;
@@ -106,6 +109,18 @@ class FeatureHubConnection {
 
   /// The last connection made for each repository, open or closed.
   static final _last = Expando<FeatureHubConnection>();
+
+  /// What is called for each repository when a context is given again.
+  static final _givenAgain = Expando<void Function(String? header)>();
+
+  /// Has [told] called with the context's header when [setContext] is given the
+  /// context that [repository]'s connection has already: no change handler of
+  /// its [ClientContext] is, as nothing changes. For a provider, which may be
+  /// about to ask for another that a flag was read with earlier.
+  static void onContextGivenAgain(
+    ClientFeatureRepository repository,
+    void Function(String? header) told,
+  ) => _givenAgain[repository] = told;
 
   /// The repositories that have had a connection, open or closed.
   static final _connected = Expando<bool>();
@@ -260,7 +275,7 @@ class FeatureHubConnection {
     _connected[this.repository] = true;
     _open[this.repository] = this;
     _last[this.repository] = this;
-    _setsBefore = this.repository.sourceSetsReceived;
+    _setsBefore = _setsWhenMade = this.repository.sourceSetsReceived;
     tellRepository();
   }
 
@@ -313,9 +328,10 @@ class FeatureHubConnection {
   /// Without a [context] it fetches the features for the one the user has now.
   /// If this has itself been replaced, the newest one is started instead.
   ///
-  /// Started again, it does nothing more, except with a client-evaluated key
-  /// and a poll interval of zero: if no request has succeeded yet, it makes
-  /// one more, as nothing else would.
+  /// Started again, it does nothing more, except with a poll interval of zero:
+  /// if no request of this connection's has succeeded yet, it makes one more, as
+  /// nothing else would. With a server-evaluated key that is for the context the
+  /// user has now.
   Future<void> start({
     MappedContext? context,
     bool userKnown = true,
@@ -376,7 +392,10 @@ class FeatureHubConnection {
   }
 
   Future<void> _initialisedAgain() async {
-    if (!clientEvaluated || !onlyRequestFailed || _answered) return;
+    if (!onlyRequestFailed) return;
+    // (once any request of this connection's has succeeded, only asking for a
+    // context itself, with setContext, asks again)
+    if (repository.sourceSetsReceived != _setsWhenMade) return;
     if (_closed.value || connectionFailed || environmentStale) return;
     final asked = _requestContext();
     // (with a store's features in use, nothing waits for it, as at the start)
@@ -633,6 +652,7 @@ class FeatureHubConnection {
     // been about to ask for a later one's)
     if (header == _contextHeader &&
         header == repository.clientContext.generateHeader()) {
+      _givenAgain[repository]?.call(header);
       final none = given && repository.readyness == Readyness.NotReady;
       if (!contextChangePending && !none) {
         // a store's features, or those of the connection this replaced, are

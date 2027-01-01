@@ -130,4 +130,5 @@
 - With passive polling, a resolution that changes the context makes one request:
   the features for the context before it are not refreshed first.
 - Initializing a running provider again, also a stale one, keeps its connection
-  and features, and makes no request.
+  and features, and makes no request (with a poll interval of 0, one more if none
+  of its connection's has succeeded).

@@ -293,6 +293,32 @@ void main() {
     });
   }
 
+  for (final when in ['while it is waited for', 'as its features come']) {
+    test('the application sets the same plan again $when, with another queued: '
+        'it is the last one asked for', () async {
+      final provider = await start(_Way.passive);
+      delays['paid'] = const Duration(milliseconds: 300);
+      Future<Readyness>? again;
+      if (when == 'as its features come') {
+        final repository = provider.repository!;
+        // (told as soon as they are there, before the resolutions are made)
+        repository.rawFeatureUpdates.listen((_) {
+          again ??= change(provider, 'paid');
+        });
+      }
+      final paid = read(provider, 'paid');
+      final gold = read(provider, 'gold');
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      if (when == 'while it is waited for') again = change(provider, 'paid');
+      expect(await paid, 'paid');
+      expect(await gold, ErrorCode.PROVIDER_NOT_READY);
+      expect(await again, Readyness.Ready);
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      expect(requests, ['free', 'paid']);
+      expect(provider.repository!.evaluate('tofu').value, 'paid');
+    });
+  }
+
   test('a resolution that waits for a refresh is overtaken too', () async {
     final provider = await start(
       _Way.passive,
