@@ -51,11 +51,11 @@ enum FeatureHubUpdateMode {
 /// - `notify(SSEResultState.failure, null)`: the source rejected the
 ///   connection for good (for example, an invalid API key); stop trying.
 ///   Before any features, the provider's initialization fails; after them,
-///   the provider reports stale for good and keeps resolving from the last
+///   the provider reports stale and keeps resolving from the last
 ///   features.
 /// - [ClientFeatureRepository.markEnvironmentStale]: the source says the
 ///   environment is stale (FeatureHub's `236`, or `edge.stale`), after giving
-///   the last features. Providers report stale for good, and keep resolving
+///   the last features. Providers report stale, and keep resolving
 ///   from those features; stop.
 ///
 /// FeatureHub's own event stream sends exactly these, as `event:` names

@@ -170,6 +170,16 @@ fetches the features for the context they have now. An OpenFeature provider
 carries on with a connection made for its own `repository`, and closes it when
 it is shut down.
 
+If the connection it replaces had stopped for good (FeatureHub rejected the
+key, or the environment went stale), the new one starts afresh:
+`connectionFailed` and `environmentStale` are false again, and requests are
+made as usual. The features held stay in use, with readiness `Stale` (or
+`NotReady` if there were none) until the next full set of features makes it
+`Ready`: the new connection's, or one a store reads, such as another process's
+from Redis. A plan changed while nothing could be fetched is in its first request,
+and an OpenFeature provider that had reported stale reports ready. Only closing
+a connection changes none of this.
+
 Only that makes a new connection. Once a connection is closed, reading a
 feature, calling `refreshIfStale` or changing the context connects to nothing:
 the repository keeps the features it has, and a changed context is sent by the
@@ -372,7 +382,7 @@ taken for the new context's.
 | `notify(SSEResultState.feature, feature)` | One feature added or updated (an invalid one is skipped). |
 | `notify(SSEResultState.deleteFeature, feature)` | One feature deleted: only its `key` is needed. |
 | `notify(SSEResultState.bye, null)` | The connection was lost and is being re-established. The repository's readiness does not change and the provider reports nothing (not `stale`); features arrive again on reconnection. |
-| `notify(SSEResultState.failure, null)` | The connection has failed for good (for example an invalid key). Stop trying. The repository's `connectionFailed` becomes true. Before any features readiness is `Failed` and the provider fails to initialize; after them readiness is `Stale`, and the provider reports `stale` for good and keeps resolving from the last features. |
+| `notify(SSEResultState.failure, null)` | The connection has failed for good (for example an invalid key). Stop trying. The repository's `connectionFailed` becomes true. Before any features readiness is `Failed` and the provider fails to initialize; after them readiness is `Stale`, and the provider reports `stale` and keeps resolving from the last features, unless another connection [replaces this one](#replacing-a-connection). |
 
 FeatureHub's event stream sends exactly these, as event names (`features`,
 `feature`, `delete_feature`, `bye`, `failure`) with JSON data, so a
@@ -655,15 +665,20 @@ enum Readyness {
   NotReady, // no features are held
   Ready,    // features are held and are current
   Stale,    // features are held and keep being resolved, but may not be current
-  Failed,   // final: the connection failed before any features were received
+  Failed,   // the connection failed before any features were received
 }
 ```
+
+`Stale` means there are features to use. The first response can hold features and also say that no more will come, and
+readiness is then `Stale` straight away, so code waiting for the first features should go on for `Stale` as well as for
+`Ready`.
 
 Readiness is `Stale` while a context change is in progress (server-evaluated keys: until the new context's
 features arrive; those held are the same user's from before the change, as a server-evaluated key is only ever for
 one user), and for good once the source has stopped: the connection failed after features
 (`connectionFailed`, `connectionFailedStream`) or the environment went stale (`environmentStale`,
-`environmentStaleStream`). A full set of features makes it `Ready` again, unless the source has stopped. Readiness
+`environmentStaleStream`). A full set of features makes it `Ready` again, unless the source has stopped. `Failed`, and
+`Stale` once the source has stopped, end only when [another connection replaces that one](#replacing-a-connection). Readiness
 never goes straight from `Ready` to `NotReady` (`shutdownFeatures` goes `Ready`, `Stale`, `NotReady`), and nothing
 makes it `Failed` once features have arrived. A lost connection being re-established (a `bye`) changes nothing.
     

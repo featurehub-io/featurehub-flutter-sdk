@@ -114,7 +114,7 @@ final class FeatureHubProvider
   /// failure up to 5 minutes; a 4xx stops). Every value is configurable. In
   /// browsers the native `EventSource` reconnects after a dropped
   /// connection, but a connection error is final: before any features the
-  /// provider fails to initialize, after them it goes stale for good.
+  /// provider fails to initialize, after them it goes stale.
   final ReconnectPolicy reconnectPolicy;
 
   /// How long establishing an HTTP connection may take (null: indefinitely).
@@ -573,6 +573,12 @@ final class FeatureHubProvider
           : _staleUnreported = cause,
       onFlagsChanged: (keys) =>
           _emit(ProviderEventType.configurationChanged, flagsChanged: keys),
+      // another connection has replaced the one that stopped
+      onReady: () {
+        _staleUnreported = null;
+        // (with an invalid context, the next valid one's change says so)
+        if (_invalidContext == null) _emit(ProviderEventType.ready);
+      },
     );
     // (an invalid context given meanwhile is still the current one)
     if (_invalidContext == null) _emit(ProviderEventType.ready);

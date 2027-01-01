@@ -4,11 +4,14 @@
 @TestOn('vm')
 library;
 
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
 import 'package:featurehub_client_api/api.dart';
 import 'package:featurehub_openfeatures_common/featurehub_openfeatures_common.dart';
+import 'package:featurehub_openfeatures_common/src/transport/safe_text.dart'
+    show withSafeErrors;
 import 'package:featurehub_sse_client/featurehub_sse_client.dart'
     show ReconnectPolicy;
 import 'package:logging/logging.dart';
@@ -113,6 +116,27 @@ void main() {
           ),
         );
       });
+    }
+  });
+
+  test('a timeout whose message is not safe is still a timeout', () async {
+    const limit = Duration(seconds: 1);
+    for (final (message, safe) in [
+      ('lingling%20isaan', '...'),
+      (
+        'no answer from http://edge/x?a=lingling',
+        'no answer from http://edge/...',
+      ),
+      (null, null),
+    ]) {
+      await expectLater(
+        withSafeErrors<void>(() => throw TimeoutException(message, limit)),
+        throwsA(
+          isA<TimeoutException>()
+              .having((e) => e.message, 'message', safe)
+              .having((e) => e.duration, 'duration', limit),
+        ),
+      );
     }
   });
 

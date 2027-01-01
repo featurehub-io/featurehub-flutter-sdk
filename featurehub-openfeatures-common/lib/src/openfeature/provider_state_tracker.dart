@@ -27,16 +27,23 @@ enum StaleCause {
 /// good ([StaleCause.connectionFailed],
 /// [ClientFeatureRepository.connectionFailed]). Not on readiness
 /// [Readyness.Stale] by itself, which is also a context change in progress. It is
-/// reported once, never recovers, and the provider keeps resolving from the
-/// last features. A lost connection that is being re-established (a `bye`)
-/// is not reported: the provider stays ready, and the features arrive again
-/// when it reconnects. (A failure before any features is an initialization
+/// reported once, and the provider keeps resolving from the last features. Only
+/// another connection in place of the one that stopped
+/// ([ClientFeatureRepository.connectionReplaced]) ends it: the provider is ready
+/// again once that one's features arrive. A lost connection that is being
+/// re-established (a `bye`) is not reported: the provider stays ready, and the
+/// features arrive again when it reconnects. (A failure before any features is an initialization
 /// error, handled by the provider, not here.)
 class ProviderStateTracker {
   final ClientFeatureRepository repository;
 
-  /// The provider went stale, for good: called at most once.
+  /// The provider went stale: called once for each connection that stops for
+  /// good.
   final void Function(StaleCause cause) onStale;
+
+  /// The provider was stale, and is ready again: another connection has
+  /// replaced the one that had stopped, and its features have arrived.
+  final void Function()? onReady;
   final void Function(List<String> flagsChanged) onFlagsChanged;
 
   final _subscriptions = <StreamSubscription<Object?>>[];
@@ -52,20 +59,24 @@ class ProviderStateTracker {
     this.repository, {
     required this.onStale,
     required this.onFlagsChanged,
+    this.onReady,
   }) : _seen = _current(repository),
        _contexts = repository.contextsReceived {
     _subscriptions
       ..add(
         // not readiness: a Stale readiness alone is a context change in
         // progress, which is not a reason to report stale
-        repository.connectionFailedStream.listen((failed) {
-          if (failed) _goStale(StaleCause.connectionFailed);
-        }),
+        repository.connectionFailedStream.listen(
+          (failed) => failed
+              ? _goStale(StaleCause.connectionFailed)
+              : _checkRecovered(),
+        ),
       )
       ..add(
-        repository.environmentStaleStream.listen((stale) {
-          if (stale) _goStale(StaleCause.environmentStale);
-        }),
+        repository.environmentStaleStream.listen(
+          (stale) =>
+              stale ? _goStale(StaleCause.environmentStale) : _checkRecovered(),
+        ),
       )
       ..add(
         // applied changes only: in catch and release mode, caught updates are
@@ -76,6 +87,7 @@ class ProviderStateTracker {
         // a late context's features may differ in nothing at all
         repository.readynessStream.listen((_) {
           if (_contextLate) _changed();
+          _checkRecovered();
         }),
       );
   }
@@ -87,13 +99,36 @@ class ProviderStateTracker {
   /// change starts.
   set contextLate(bool late) => _contextLate = late;
 
-  /// True once the provider has gone stale: its source has stopped for good.
-  bool get stale => _stale;
+  /// True once the provider has gone stale: its source has stopped for good,
+  /// and no other connection has replaced it.
+  bool get stale => _stale && _stopped;
+
+  bool get _stopped =>
+      repository.connectionFailed || repository.environmentStale;
+
+  /// The provider was stale, and waits for the new connection's features.
+  bool _recovering = false;
 
   void _goStale(StaleCause cause) {
     if (_stale) return;
     _stale = true;
+    // (stale still, if it had not become ready since)
+    if (_recovering) {
+      _recovering = false;
+      return;
+    }
     onStale(cause);
+  }
+
+  void _checkRecovered() {
+    if (_stopped) return;
+    if (_stale) {
+      _stale = false;
+      _recovering = true;
+    }
+    if (!_recovering || repository.readyness != Readyness.Ready) return;
+    _recovering = false;
+    onReady?.call();
   }
 
   static Map<String, FeatureState> _current(ClientFeatureRepository repo) => {

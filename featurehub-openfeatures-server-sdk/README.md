@@ -317,13 +317,14 @@ FeatureHub rejects the API key before any features, initialization fails
 with `PROVIDER_ERROR` (`PROVIDER_FATAL`).
 
 Any permanent stop after features have arrived (FeatureHub rejecting the key,
-or the environment going stale) is reported as `PROVIDER_STALE`, once and for
-good; flags keep resolving from the last features. With a server-evaluated
+or the environment going stale) is reported as `PROVIDER_STALE`, once; flags keep resolving from the last features. With a server-evaluated
 key (or `sendContext`) those features belong to one context: a resolution
 for any other context returns its default value with `PROVIDER_NOT_READY`, as
-its features can no longer be fetched.
+its features can no longer be fetched. Only
+[another connection in its place](../featurehub-openfeatures-common/README.md#replacing-a-connection)
+ends this: `PROVIDER_READY` is reported again once its features arrive.
 
 When the environment goes stale (FeatureHub answers `236`, or sends
-`edge.stale`), the provider stops fetching and reports `PROVIDER_STALE` for
-good, after `PROVIDER_READY` if it was stale from the start. Flags keep
+`edge.stale`), the provider stops fetching and reports `PROVIDER_STALE`,
+after `PROVIDER_READY` if it was stale from the start. Flags keep
 resolving from the last features, with their usual reasons.

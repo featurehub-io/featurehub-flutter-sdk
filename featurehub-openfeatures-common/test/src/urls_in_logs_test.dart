@@ -90,7 +90,8 @@ void main() {
   void nothingSecret() {
     for (final text in said) {
       for (final secret in _secrets) {
-        expect(text, isNot(contains(secret)));
+        // (host names are written in lowercase)
+        expect(text.toLowerCase(), isNot(contains(secret.toLowerCase())));
       }
     }
   }
@@ -230,6 +231,9 @@ void main() {
       'http://kwong-pastry%40edge',
       'http://kwong-pastry%2Fx%40edge:80/juad?token=char-siu',
       'http://kwong-pastry%2Fx/juad',
+      'http://Kwong-Pastry%C3%A9/juad',
+      'Kwong-Pastry%C3%A9/juad',
+      'kwong-pastry%2Fx/juad',
       'kwong-pastry%40edge/juad',
       'kwong-pastry%40edge',
       'http://juad:1/kwong-pastry?x%40edge/juad',

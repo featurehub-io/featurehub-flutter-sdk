@@ -4,6 +4,8 @@
 /// featurehub_edge.request_url.in_logs).
 library;
 
+import 'dart:async';
+
 import 'package:dio/dio.dart';
 import 'package:featurehub_client_api/api.dart' show FeatureState;
 import 'package:featurehub_sse_client/featurehub_sse_client.dart'
@@ -120,6 +122,11 @@ Object withSafeText(Object error) => switch (error) {
   ),
   FormatException(:final message, source: _?) => FormatException(
     safeText(message),
+  ),
+  // (a caller may catch it)
+  TimeoutException(:final message?, :final duration) => TimeoutException(
+    safeText(message),
+    duration,
   ),
   _SafeApiException() => error,
   ApiException(:final code, :final innerException) => _SafeApiException(

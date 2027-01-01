@@ -44,8 +44,8 @@ const _featureEvents = [
 /// (it does so for any non-200 response, and browsers do not expose the
 /// status, so a 4xx cannot be told from a 5xx), the error is final: the
 /// listener reports a failure and stops. Before any features that fails the
-/// provider's initialization; after them the provider reports stale for
-/// good and keeps resolving from the last features. A connection that does not open within the request timeout
+/// provider's initialization; after them the provider reports stale
+/// and keeps resolving from the last features. A connection that does not open within the request timeout
 /// is retried under the reconnect policy, up to
 /// [ReconnectPolicy.maxAttempts] consecutive times, then also fails.
 ///
@@ -142,10 +142,18 @@ class EventSourceRepositoryListener {
 
     if (!_initialized) {
       _initialized = true;
+      var first = true;
       await _repository.clientContext.registerChangeHandler((header) async {
         _xFeaturehubHeader = header;
+        final starting = first;
+        first = false;
         // closed for good: a context change must not reconnect
         if (_closed) return;
+        // nor once the source has stopped for good
+        if (!starting &&
+            (_repository.connectionFailed || _repository.environmentStale)) {
+          return;
+        }
         // the context is part of the URL, so a change needs a new connection
         _disconnect();
         _connect();

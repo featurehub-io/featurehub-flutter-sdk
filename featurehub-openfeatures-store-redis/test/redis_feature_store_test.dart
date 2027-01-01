@@ -1678,6 +1678,59 @@ void main() {
     expect(held(), {'ling': 1});
   });
 
+  // feature-store.yaml redis_store.on_update.FeaturesReceived
+  group('a full set whose feature changed without a new version', () {
+    FeatureState changed(String what) => FeatureState(
+      id: 'tofu',
+      key: 'key-tofu',
+      version: 5,
+      type: what == 'type' ? FeatureValueType.JSON : FeatureValueType.STRING,
+      value: 'mapo',
+      l: what == 'lock',
+      strategies: [
+        if (what == 'strategy')
+          FeatureRolloutStrategy(id: 's', value: 'silken', attributes: []),
+      ],
+    );
+    for (final what in ['lock', 'type', 'strategy']) {
+      for (final from in ['FeatureHub', 'Redis']) {
+        test(
+          '($what) replaces the one from $from that is remembered',
+          () async {
+            final before = [changed('nothing'), _feature('juad', 1)];
+            if (from == 'Redis') external(before);
+            await store.attach(target());
+            if (from == 'FeatureHub') {
+              repo.notify(SSEResultState.features, before);
+              await _settle();
+            }
+            final now = changed(what);
+            repo.notify(SSEResultState.features, [now, _feature('juad', 1)]);
+            await _settle();
+
+            // Redis is emptied, so what is remembered is written
+            redis.data.clear();
+            repo.notify(SSEResultState.feature, _feature('juad', 2));
+            await _settle();
+            expect(
+              stored().firstWhere((f) => f.id == 'tofu').toJson(),
+              now.toJson(),
+            );
+
+            // and is what a refresh gives the repository, with Redis's copy old
+            external([changed('nothing'), _feature('juad', 3)]);
+            await store.refresh();
+            expect(repo.feature('key-juad').version, 3);
+            expect(
+              repo.featureStates.firstWhere((f) => f.id == 'tofu').toJson(),
+              now.toJson(),
+            );
+          },
+        );
+      }
+    }
+  });
+
   group('read-only', () {
     late int loads;
 

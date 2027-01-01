@@ -3,6 +3,8 @@
 @TestOn('vm')
 library;
 
+import 'dart:io';
+
 import 'package:featurehub_sse_client/featurehub_sse_client.dart';
 import 'package:test/test.dart';
 
@@ -30,6 +32,8 @@ void main() {
     'http://kwong-pastry%40edge',
     'http://kwong-pastry%40edge/$path',
     'http://kwong-pastry%2Fx/$path',
+    'http://Kwong-Pastry%C3%A9/$path',
+    'Kwong-Pastry%C3%A9',
     'kwong-pastry%40edge',
     'edge://kwong-pastry/$path',
     'edge://kwong-pastry',
@@ -54,9 +58,51 @@ void main() {
         expect(error, isNotNull);
         final source = error is FormatException ? error.source : null;
         for (final secret in ['fwend-key', 'lingling', 'kwong-pastry']) {
-          expect('$error $source', isNot(contains(secret)));
+          expect('$error $source'.toLowerCase(), isNot(contains(secret)));
         }
       });
     }
   }
+
+  // featurehub_edge.request_url.host_name_escapes
+  for (final (host, port) in [
+    ('kwong%2Dpastry', ''),
+    ('kwong%41pastry', ''),
+    ('x@kwong%C3%A9', ''),
+    ('kwong%41pastry', ':8080'),
+    ('x:y@kwong%41pastry', ':8080'),
+  ]) {
+    for (final onListen in [true, false]) {
+      test(
+        '$host$port is not looked up${onListen ? ', on listening' : ''}',
+        () async {
+          final asked = <Object?>[];
+          await IOOverrides.runZoned(
+            () async {
+              await expectLater(() async {
+                final events = await EventSource.connect(
+                  'http://$host.invalid$port/$path',
+                  openOnlyOnFirstListener: onListen,
+                  reconnectPolicy: const ReconnectPolicy(maxAttempts: 0),
+                );
+                await events.first;
+              }(), throwsFormatException);
+            },
+            socketStartConnect: (host, port, {sourceAddress, sourcePort = 0}) {
+              asked.add(host);
+              throw const SocketException('fiona');
+            },
+          );
+          expect(asked, isEmpty);
+        },
+      );
+    }
+  }
+
+  test('a Uri with an escaped host is refused too', () {
+    expect(
+      EventSource.connect(Uri.parse('http://kwong%2Fpastry.invalid/$path')),
+      throwsFormatException,
+    );
+  });
 }

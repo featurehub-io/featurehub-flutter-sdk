@@ -12,6 +12,8 @@
   opening resets it, as before
 - the message of an `EventSourceSubscriptionException` has only the scheme and host of a URL in it, as the rest can hold a
   password or a token. A URL that is not valid, without its scheme or host say, is left out altogether
+- a URL whose host name has a `%` in it, most likely a mistyped password, is refused before it is looked up: `connect`
+  throws a `FormatException`
 - the error for a 200 that is not an event stream does not quote its `Content-Type`, which may be anything
 - requires Dart SDK 3.12.2 or later, to match the FeatureHub OpenFeature packages
 - `EventSource.connect` takes an optional `connectTimeout` (for the client it creates when none is supplied;

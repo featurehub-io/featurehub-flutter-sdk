@@ -3,6 +3,7 @@ library;
 
 import 'dart:async';
 
+import 'package:featurehub_client_api/api.dart' show SSEResultState;
 import 'package:featurehub_openfeatures_common/featurehub_openfeatures_common.dart';
 import 'package:featurehub_openfeatures_common/src/transport/streaming_limits.dart';
 import 'package:async/async.dart';
@@ -131,6 +132,41 @@ void main() {
       final next = await messages.next as Map;
       expect(next['xfeaturehub'], 'shop=chicken');
       listener.close();
+    });
+
+    // conformance: replaced-connection-starts-afresh
+    test('a plan changed once stopped is sent only by the connection that '
+        'replaces it', () async {
+      final repo = ClientFeatureRepository();
+      FeatureHubConnection connect() => FeatureHubConnection(
+        host: host,
+        apiKey: 'a/b/c',
+        repository: repo,
+        mode: FeatureHubUpdateMode.streaming,
+      );
+      MappedContext plan(String plan) =>
+          mapEvaluationContext({'targetingKey': 'ling', 'plan': plan});
+      const wait = Duration(seconds: 5);
+
+      final first = connect();
+      await first.startAndWait(wait, context: plan('free'));
+      expect((await messages.next as Map)['xfeaturehub'], contains('free'));
+      repo.notify(SSEResultState.failure, null);
+      await first.setContext(plan('paid'), wait);
+      await Future<void>.delayed(const Duration(milliseconds: 200));
+
+      final second = connect();
+      expect(await second.startAndWait(wait), Readyness.Ready);
+      expect((await messages.next as Map)['xfeaturehub'], contains('paid'));
+      final other = messages.next;
+      expect(
+        await Future.any<Object?>([
+          other,
+          Future.delayed(const Duration(milliseconds: 200), () => 'none'),
+        ]),
+        'none',
+      );
+      await second.close();
     });
 
     // conformance: query-parameter-order, sdk-version

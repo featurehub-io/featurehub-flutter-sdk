@@ -96,6 +96,13 @@ class FeatureHubConnection {
   /// replaces.
   static final _open = Expando<FeatureHubConnection>();
 
+  /// The last connection made with each transport: an application may give the
+  /// same one again.
+  static final _users = Expando<FeatureHubConnection>();
+
+  /// The last connection made for each repository, open or closed.
+  static final _last = Expando<FeatureHubConnection>();
+
   /// The repositories that have had a connection, open or closed.
   static final _connected = Expando<bool>();
 
@@ -195,7 +202,10 @@ class FeatureHubConnection {
       this.repository.clientContext.restrictToOneUser();
       // this replaces another connection, which was for the same user: what
       // the repository holds is for the context that one had
-      if (this.repository.sourceContext case (:final header)) {
+      // (a store's features have no context of their own: the connection knows)
+      if (_last[this.repository]?._held ?? this.repository.sourceContext case (
+        :final header,
+      )) {
         _contextHeader = _heldHeader = header;
         _heldSets = this.repository.fullSetsReceived;
         _contextSet = true;
@@ -226,9 +236,18 @@ class FeatureHubConnection {
     }).ignore();
     if (_connected[this.repository] ?? false) {
       this.repository.connectionReplaced();
+      // the user's context may have changed since: the features held are then
+      // not the ones this will bring
+      if (_contextSet &&
+          this.repository.clientContext.generateHeader() != _heldHeader) {
+        _contextChangedAt = DateTime.now();
+        this.repository.contextChanging();
+      }
     }
+    _users[_transport] = this;
     _connected[this.repository] = true;
     _open[this.repository] = this;
+    _last[this.repository] = this;
   }
 
   /// The built-in transport for [target]:
@@ -328,6 +347,15 @@ class FeatureHubConnection {
     _heldHeader = _contextHeader;
   }
 
+  /// The context whose features the repository holds, a store's included; null
+  /// if there are none, or this was never given a context.
+  ({String? header})? get _held {
+    if (clientEvaluated || !_started && !_contextSet) return null;
+    if (repository.fullSetsReceived == 0) return null;
+    _noteHeld();
+    return (header: _heldHeader);
+  }
+
   /// [start]s, then waits until the repository has features or has failed, for
   /// at most [timeout] in all: a transport whose [start] waits for a server
   /// that never answers does not lengthen it. Returns the readiness at that
@@ -365,9 +393,13 @@ class FeatureHubConnection {
     }
     var left = timeout - watch.elapsed;
     if (left.isNegative) left = Duration.zero;
-    final arrived = contextChangePending
-        ? _contextArrived(left)
-        : waitForReady(left);
+    // (Stale, but not for good: those held are from before the last connection
+    // stopped, or another context's, and this one's are on their way)
+    final awaited =
+        repository.readyness == Readyness.Stale &&
+        !connectionFailed &&
+        !environmentStale;
+    final arrived = awaited ? _contextArrived(left) : waitForReady(left);
     return _untilOnlyRequestFails(arrived);
   }
 
@@ -447,6 +479,7 @@ class FeatureHubConnection {
   /// more can be fetched (see [contextUnavailable]).
   bool get contextChangePending =>
       !clientEvaluated &&
+      repository.contextChangeInProgress &&
       repository.readyness == Readyness.Stale &&
       !repository.connectionFailed &&
       !repository.environmentStale;
@@ -517,10 +550,16 @@ class FeatureHubConnection {
     _contextSet = true;
     if (repository.connectionFailed || repository.environmentStale) {
       _contextHeader = header;
+      // (a connection that replaces this one asks for it)
+      context.applyTo(repository.clientContext);
+      repository.clientContext.build(userKnown: userKnown);
       return repository.readyness;
     }
 
-    if (header == _contextHeader) {
+    // (one that replaces another may hold this context's features, and yet have
+    // been about to ask for a later one's)
+    if (header == _contextHeader &&
+        header == repository.clientContext.generateHeader()) {
       final none = given && repository.readyness == Readyness.NotReady;
       if (!contextChangePending && !none) return repository.readyness;
       // still waiting for this context's features (or for any): wait again
@@ -627,7 +666,9 @@ class FeatureHubConnection {
       refresh.complete();
     }
     _refreshes.clear();
-    await _transport.close();
+    // (again if this already was, as it may have been starting; but not one the
+    // application has given to another connection since)
+    if (identical(_users[_transport], this)) await _transport.close();
   }
 }
 

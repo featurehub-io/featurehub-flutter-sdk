@@ -43,7 +43,8 @@ final _invalidInPath = RegExp(
 /// fragment is dropped.
 ///
 /// Throws a [FormatException] for one that is not valid, without the URL, as it
-/// may hold a password or a token.
+/// may hold a password or a token. A host name with a `%` in it is not: it is
+/// most likely a mistyped password.
 Uri exactUri(String url) {
   try {
     return _exactUri(url);
@@ -57,6 +58,14 @@ Uri _exactUri(String url) {
   final authority = text.indexOf('://');
   if (authority < 0) return Uri.parse(text);
   final slash = text.indexOf(RegExp('[/?]'), authority + 3);
+  final host = text
+      .substring(authority + 3, slash < 0 ? null : slash)
+      .split('@')
+      .last;
+  // (an IPv6 address may have one)
+  if (host.contains('%') && !host.startsWith('[')) {
+    throw const FormatException('The host name is not valid');
+  }
   if (slash < 0) return Uri.parse(text);
   final mark = text.indexOf('?', slash);
   final path = text

@@ -237,13 +237,22 @@ class _FeatureStateBaseHolder implements FeatureStateHolder {
 
 final _log = Logger('FeatureHub');
 
+/// What listeners are told, and how many connections had replaced another by
+/// then.
+class _Said<T> {
+  final T value;
+  final int replacements;
+
+  const _Said(this.value, this.replacements);
+}
+
 class ClientFeatureRepository {
   bool _hasReceivedInitialState = false;
   // indexed by key
   final Map<String?, _FeatureStateBaseHolder> _features = {};
   Readyness _readynessState = Readyness.NotReady;
-  final _readynessListeners = BehaviorSubject<Readyness>.seeded(
-    Readyness.NotReady,
+  final _readynessListeners = BehaviorSubject.seeded(
+    const _Said(Readyness.NotReady, 0),
   );
   final _newFeatureStateAvailableListeners =
       PublishSubject<ClientFeatureRepository>();
@@ -293,6 +302,11 @@ class ClientFeatureRepository {
   /// the previous context's.
   bool _contextChanging = false;
 
+  /// Whether a context change is in progress ([contextChanging]): the features
+  /// held are the previous context's. Readiness [Readyness.Stale] alone does
+  /// not say so: they may be the current one's, held since the source stopped.
+  bool get contextChangeInProgress => _contextChanging;
+
   int _contextsReceived = 0;
 
   /// How many context changes' features have arrived: when it goes up, the
@@ -317,30 +331,50 @@ class ClientFeatureRepository {
 
   ClientFeatureRepository({this.applyFeature = const ApplyFeature()});
 
-  Stream<Readyness> get readynessStream => _readynessListeners.stream;
+  /// Emits the readiness now, then each change. A listener that another one
+  /// told before it has replaced the connection is not told of the old one.
+  Stream<Readyness> get readynessStream => _stillTrue(_readynessListeners);
 
-  final _environmentStaleListeners = BehaviorSubject<bool>.seeded(false);
+  /// How many connections have replaced another ([connectionReplaced]).
+  int _replacements = 0;
+
+  /// Listeners are told one after another, and one may replace the connection:
+  /// those after it are not told what was said of the old one, unless nothing
+  /// has been said since, so it is still so.
+  Stream<T> _stillTrue<T>(BehaviorSubject<_Said<T>> said) => said.stream
+      .where((s) => s.replacements == _replacements || identical(s, said.value))
+      .map((s) => s.value)
+      .distinct();
+
+  final _environmentStaleListeners = BehaviorSubject.seeded(
+    const _Said(false, 0),
+  );
 
   /// True once the source has said the environment is stale: FeatureHub
   /// answered `236`, or sent `config` with `edge.stale`. The features held
   /// are the last there will be: they stay usable (readiness is
   /// [Readyness.Stale]), but are no longer kept up to date. Providers report
-  /// this as stale.
-  bool get environmentStale => _environmentStaleListeners.value;
+  /// this as stale. A connection that replaces that one makes it false again
+  /// ([connectionReplaced]).
+  bool get environmentStale => _environmentStaleListeners.value.value;
 
-  final _connectionFailedListeners = BehaviorSubject<bool>.seeded(false);
+  final _connectionFailedListeners = BehaviorSubject.seeded(
+    const _Said(false, 0),
+  );
 
   /// True once the connection updating the repository has failed for good
   /// (`notify(SSEResultState.failure, ...)`: a rejected API key, a browser
   /// connection error, no reconnection attempts left): it will send nothing
   /// more. Before any features readiness is then [Readyness.Failed];
   /// after them it is [Readyness.Stale] and the features keep being
-  /// resolved. Providers report this as stale.
-  bool get connectionFailed => _connectionFailedListeners.value;
+  /// resolved. Providers report this as stale. A connection that replaces that
+  /// one makes it false again ([connectionReplaced]).
+  bool get connectionFailed => _connectionFailedListeners.value.value;
 
   /// Emits false, then true if and when the connection fails for good (see
   /// [connectionFailed]). Separate from [readynessStream].
-  Stream<bool> get connectionFailedStream => _connectionFailedListeners.stream;
+  Stream<bool> get connectionFailedStream =>
+      _stillTrue(_connectionFailedListeners);
 
   /// True once the source has stopped for good ([connectionFailed] or
   /// [environmentStale]): nothing will bring the features up to date.
@@ -348,7 +382,8 @@ class ClientFeatureRepository {
 
   /// Emits false, then true if and when the environment becomes stale (see
   /// [environmentStale]).
-  Stream<bool> get environmentStaleStream => _environmentStaleListeners.stream;
+  Stream<bool> get environmentStaleStream =>
+      _stillTrue(_environmentStaleListeners);
 
   /// Called by a transport when the source says the environment is stale and
   /// will send no further updates (after giving the last features). The
@@ -363,7 +398,7 @@ class ClientFeatureRepository {
     // readiness is unchanged. Readiness is broadcast first, so a listener
     // told of the event finds it already Stale (repository.connection_events)
     if (_readynessState == Readyness.Ready) _setReadyness(Readyness.Stale);
-    _environmentStaleListeners.add(true);
+    _environmentStaleListeners.add(_Said(true, _replacements));
   }
 
   /// A context change is in progress (the providers call this before asking
@@ -505,7 +540,7 @@ class ClientFeatureRepository {
             _setReadyness(Readyness.Stale);
           }
           // after the readiness broadcast (repository.connection_events)
-          _connectionFailedListeners.add(true);
+          _connectionFailedListeners.add(_Said(true, _replacements));
           break;
         case SSEResultState.features:
           // not a list is not a full set: removing every feature not in it
@@ -654,7 +689,7 @@ class ClientFeatureRepository {
 
   void _broadcastReadynessState() {
     if (!_readynessListeners.isClosed) {
-      _readynessListeners.add(_readynessState);
+      _readynessListeners.add(_Said(_readynessState, _replacements));
     }
   }
 
@@ -690,7 +725,25 @@ class ClientFeatureRepository {
   /// this): the updates held back are not released any more, as nothing of the
   /// old one's is used after it. The new one's first full set has what is
   /// current.
-  void connectionReplaced() => _discardCaught();
+  ///
+  /// If the old one had stopped for good ([connectionFailed],
+  /// [environmentStale]) the new one has not: both are false again. The features
+  /// held stay in use, and readiness stays [Readyness.Stale] until the next full
+  /// set (the new one's, or a store's) makes it Ready; [Readyness.Failed] becomes
+  /// [Readyness.NotReady].
+  void connectionReplaced() {
+    _replacements++;
+    _discardCaught();
+    if (!_stoppedForGood) return;
+    if (!_hasReceivedInitialState) _initialStateResolved = false;
+    final failed = connectionFailed;
+    final stale = environmentStale;
+    if (_readynessState == Readyness.Failed) {
+      _setReadyness(Readyness.NotReady);
+    }
+    if (failed) _connectionFailedListeners.add(_Said(false, _replacements));
+    if (stale) _environmentStaleListeners.add(_Said(false, _replacements));
+  }
 
   void _discardCaught() {
     _catchReleaseStates.clear();

@@ -28,6 +28,13 @@ OpenFeature providers for Dart.
   changed in between. Nothing the closed one still brings is used, nor any update of
   its that catch and release mode held back. `ClientFeatureRepository.sourceContext` is the context of the features
   held, and `FeatureHubRestClient` and `FeatureSnapshotClient` have a `close()`
+* A connection that replaces one that had stopped for good starts afresh: `connectionFailed` and `environmentStale` are
+  false again, `Failed` becomes `NotReady`, and its features make a repository that was `Stale` `Ready`. Its first
+  request has the user's context as it is now, with any change made since the other stopped. `ProviderStateTracker` then
+  calls `onReady`. A listener is not told of the old connection once another listener has replaced it
+* A host name with a `%` in it is refused as not valid: it is most likely a mistyped password
+* Closing a connection again, once another uses the same transport of your own, no longer stops that one
+* A `TimeoutException` whose message is not safe to log stays a `TimeoutException`
 * `startAndWait` with another context, on a connection that has already started, changes the context rather than ignoring
   it. A connection started without a context has the one already built
 * A host that is not a valid URL, one without its `https://` say, is kept out of logs and errors with the API key and
