@@ -174,8 +174,9 @@ If the connection it replaces had stopped for good (FeatureHub rejected the
 key, or the environment went stale), the new one starts afresh:
 `connectionFailed` and `environmentStale` are false again, and requests are
 made as usual. The features held stay in use, with readiness `Stale` (or
-`NotReady` if there were none) until the new connection's features make it
-`Ready`. A plan changed while nothing could be fetched is in its first request,
+`NotReady` if there were none) until the next full set of features makes it
+`Ready`: the new connection's, or one a store reads, such as another process's
+from Redis. A plan changed while nothing could be fetched is in its first request,
 and an OpenFeature provider that had reported stale reports ready. Only closing
 a connection changes none of this.
 

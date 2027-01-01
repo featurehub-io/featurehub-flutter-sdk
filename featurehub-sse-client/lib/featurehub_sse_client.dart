@@ -240,7 +240,9 @@ class EventSource extends Stream<Event> {
     try {
       uri = url is Uri ? url : Uri.parse(url as String);
       // (parsing decodes some escapes)
-      if (_escapedHost(uri.host) || url is String && _escapedHost(_host(url))) {
+      // (an IPv6 address may have a % in it)
+      if (uri.host.contains('%') && !uri.host.contains(':') ||
+          url is String && _escapedHost(_host(url))) {
         throw const FormatException('The host name is not valid');
       }
     } on FormatException catch (e) {
@@ -273,14 +275,15 @@ class EventSource extends Stream<Event> {
     return es;
   }
 
-  /// The host in [url], as it was written.
+  /// The host in [url] with any port, as it was written.
   static String _host(String url) =>
       RegExp('://([^/?#]*)').firstMatch(url)?[1]?.split('@').last ?? '';
 
-  /// Whether [host] has a `%` in it, which is most likely a mistyped password:
-  /// it must not be looked up. An IPv6 address may have one.
+  /// Whether [host], as it was written, has a `%` in it, which is most likely a
+  /// mistyped password: it must not be looked up. An IPv6 address (in brackets)
+  /// may have one.
   static bool _escapedHost(String host) =>
-      host.contains('%') && !host.contains(':');
+      host.contains('%') && !host.startsWith('[');
 
   EventSource._internal(
     this.url,

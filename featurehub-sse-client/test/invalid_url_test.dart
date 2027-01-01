@@ -65,17 +65,23 @@ void main() {
   }
 
   // featurehub_edge.request_url.host_name_escapes
-  for (final host in ['kwong%2Dpastry', 'kwong%41pastry', 'x@kwong%C3%A9']) {
+  for (final (host, port) in [
+    ('kwong%2Dpastry', ''),
+    ('kwong%41pastry', ''),
+    ('x@kwong%C3%A9', ''),
+    ('kwong%41pastry', ':8080'),
+    ('x:y@kwong%41pastry', ':8080'),
+  ]) {
     for (final onListen in [true, false]) {
       test(
-        '$host is not looked up${onListen ? ', on listening' : ''}',
+        '$host$port is not looked up${onListen ? ', on listening' : ''}',
         () async {
           final asked = <Object?>[];
           await IOOverrides.runZoned(
             () async {
               await expectLater(() async {
                 final events = await EventSource.connect(
-                  'http://$host.invalid/$path',
+                  'http://$host.invalid$port/$path',
                   openOnlyOnFirstListener: onListen,
                   reconnectPolicy: const ReconnectPolicy(maxAttempts: 0),
                 );

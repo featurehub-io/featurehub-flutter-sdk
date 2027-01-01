@@ -128,6 +128,97 @@ void main() {
     return first;
   }
 
+  for (final closed in [false, true]) {
+    for (final fails in [false, true]) {
+      test('features only a store gave are not used for a plan changed since '
+          'the connection ${closed ? 'was closed' : 'stopped'}'
+          '${fails ? ', nor when the next request fails' : ''}', () async {
+        statuses = [403, if (fails) 500];
+        final first = connect();
+        repo.notify(SSEResultState.features, [
+          {
+            'id': '1',
+            'key': 'tofu',
+            'version': 1,
+            'type': 'STRING',
+            'value': 'stored for free',
+          },
+        ], source: 'a-store');
+        await first.startAndWait(_wait, context: _plan('free'));
+        await repo.connectionFailedStream.firstWhere((failed) => failed);
+        expect(repo.connectionFailed, true);
+        expect(first.contextUnavailable, false);
+        if (closed) await first.close();
+        await first.setContext(_plan('paid'), _wait);
+        expect(first.contextUnavailable, true);
+
+        final second = connect();
+        expect(second.contextChangePending, true);
+        final started = second.startAndWait(
+          fails ? const Duration(milliseconds: 300) : _wait,
+          context: _plan('paid'),
+        );
+        expect(second.contextChangePending, true);
+        await started;
+        expect(second.contextChangePending, fails);
+        if (!fails) expect(repo.feature('tofu').value, 'paid');
+        expect(contexts.last, contains('paid'));
+      });
+    }
+  }
+
+  test(
+    'features only a store gave stay in use for the plan they are for',
+    () async {
+      statuses = [403];
+      final first = connect();
+      repo.notify(SSEResultState.features, [
+        {
+          'id': '1',
+          'key': 'tofu',
+          'version': 1,
+          'type': 'STRING',
+          'value': 'stored for free',
+        },
+      ], source: 'a-store');
+      await first.startAndWait(_wait, context: _plan('free'));
+      await repo.connectionFailedStream.firstWhere((failed) => failed);
+      final second = connect();
+      expect(second.contextChangePending, false);
+      expect(repo.feature('tofu').value, 'stored for free');
+    },
+  );
+
+  test("a store's features, for the same plan, end the wait too", () async {
+    await stopped(403);
+    connect();
+    expect(repo.readyness, Readyness.Stale);
+    repo.notify(SSEResultState.features, [
+      {
+        'id': '1',
+        'key': 'tofu',
+        'version': 9,
+        'type': 'STRING',
+        'value': 'from another process',
+      },
+    ], source: 'a-store');
+    expect(repo.readyness, Readyness.Ready);
+    expect(repo.feature('tofu').value, 'from another process');
+  });
+
+  test('a plan changed, and changed back before the next connection starts, is '
+      'the one it asks for', () async {
+    final first = await stopped(403);
+    await first.setContext(_plan('paid'), _wait);
+    final second = connect();
+    await second.setContext(_plan('free'), _wait);
+    await second.startAndWait(_wait);
+    expect(contexts.skip(1), everyElement(contains('plan=free')));
+    expect(contexts.length, greaterThan(1));
+    expect(repo.readyness, Readyness.Ready);
+    expect(repo.feature('tofu').value, 'free');
+  });
+
   for (final status in [403, 236]) {
     for (final changedWith in ['the first', 'the first closed', 'the second']) {
       test('a plan changed after a $status, with $changedWith, has its '

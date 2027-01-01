@@ -728,8 +728,9 @@ class ClientFeatureRepository {
   ///
   /// If the old one had stopped for good ([connectionFailed],
   /// [environmentStale]) the new one has not: both are false again. The features
-  /// held stay in use, and readiness stays [Readyness.Stale] until the new one's
-  /// make it Ready; [Readyness.Failed] becomes [Readyness.NotReady].
+  /// held stay in use, and readiness stays [Readyness.Stale] until the next full
+  /// set (the new one's, or a store's) makes it Ready; [Readyness.Failed] becomes
+  /// [Readyness.NotReady].
   void connectionReplaced() {
     _replacements++;
     _discardCaught();
